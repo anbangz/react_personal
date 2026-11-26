@@ -1,28 +1,15 @@
 import * as React from "react";
 import { useParams, Link } from "react-router-dom";
-import ReactMarkdown from "react-markdown";
-import { BlogPost, Photo } from "../../blog/types";
-import { Lightbox } from "../../components/lightbox/Lightbox";
+import { BlogPost } from "../../blog/types";
 import { fetchPost } from "../../api/client";
+import { PostArticle } from "./PostArticle";
 import "./BlogPostPage.css";
-
-const formatDate = (dateStr: string): string => {
-  return new Date(dateStr).toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-};
 
 export const BlogPostPage = () => {
   const { slug } = useParams<{ slug: string }>();
   const [post, setPost] = React.useState<BlogPost | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
-
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
-  const [lightboxIndex, setLightboxIndex] = React.useState(0);
 
   React.useEffect(() => {
     if (!slug) return;
@@ -46,22 +33,6 @@ export const BlogPostPage = () => {
 
     return () => { cancelled = true; };
   }, [slug]);
-
-  const handlePrev = React.useCallback(
-    () => setLightboxIndex((i) => {
-      const photos = post?.photos || [];
-      return (i - 1 + photos.length) % photos.length;
-    }),
-    [post]
-  );
-
-  const handleNext = React.useCallback(
-    () => setLightboxIndex((i) => {
-      const photos = post?.photos || [];
-      return (i + 1) % photos.length;
-    }),
-    [post]
-  );
 
   if (loading) {
     return (
@@ -96,8 +67,6 @@ export const BlogPostPage = () => {
     );
   }
 
-  const photos: Photo[] = post.photos || [];
-
   return (
     <div>
       <section className="section">
@@ -107,56 +76,10 @@ export const BlogPostPage = () => {
               &larr; Back to Blog
             </Link>
 
-            <article>
-              <h1 className="blog-post-page__title">{post.title}</h1>
-              <time
-                className="blog-post-page__date"
-                dateTime={post.createdAt}
-              >
-                {formatDate(post.createdAt)}
-              </time>
-
-              {photos.length > 0 && (
-                <div className="blog-post-page__gallery">
-                  {photos.map((photo, idx) => (
-                    <button
-                      key={idx}
-                      className="blog-post-page__gallery-btn"
-                      onClick={() => {
-                        setLightboxIndex(idx);
-                        setLightboxOpen(true);
-                      }}
-                      aria-label={`View photo: ${photo.caption || `Photo ${idx + 1}`}`}
-                    >
-                      <img
-                        className="blog-post-page__gallery-img"
-                        src={photo.src}
-                        alt={photo.caption || `Photo ${idx + 1}`}
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {post.content && post.content.trim() && (
-                <div className="blog-post-page__body">
-                  <ReactMarkdown>{post.content}</ReactMarkdown>
-                </div>
-              )}
-            </article>
+            <PostArticle key={post.slug} post={post} />
           </div>
         </div>
       </section>
-
-      {lightboxOpen && photos.length > 0 && (
-        <Lightbox
-          photos={photos}
-          currentIndex={lightboxIndex}
-          onClose={() => setLightboxOpen(false)}
-          onPrev={handlePrev}
-          onNext={handleNext}
-        />
-      )}
     </div>
   );
 };
