@@ -18,6 +18,11 @@ import { ThemeProvider } from "./context/ThemeContext";
 // App-wide CSS import
 import "./App.css";
 
+// The admin area is a separate lazy chunk so public pages never download it.
+const AdminRoutes = React.lazy(
+  () => import(/* webpackChunkName: "admin" */ "./admin/AdminRoutes")
+);
+
 export const AppContent = (): React.ReactElement => {
   const { hash, pathname } = useLocation();
 
@@ -71,6 +76,20 @@ export const AppContent = (): React.ReactElement => {
           <Route path="/blog" element={<Blog />} />
           <Route path="/blog/:slug" element={<BlogPostPage />} />
           <Route path="/status" element={<Status />} />
+          <Route
+            path="/admin/*"
+            element={
+              <React.Suspense
+                fallback={
+                  <section className="section">
+                    <p className="container">Loading...</p>
+                  </section>
+                }
+              >
+                <AdminRoutes />
+              </React.Suspense>
+            }
+          />
         </Routes>
       </div>
       <Footer />

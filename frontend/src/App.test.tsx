@@ -1,5 +1,7 @@
 import * as React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "./mocks/server";
 import { renderWithProviders } from "./test-utils";
 import { App, AppContent } from "./App";
 
@@ -39,6 +41,22 @@ describe("App routing", () => {
     });
 
     jest.restoreAllMocks();
+  });
+
+  it("renders the lazily loaded admin area on /admin", async () => {
+    server.use(
+      http.get("*/auth/me", () =>
+        HttpResponse.json({ error: "unauthorized" }, { status: 401 })
+      )
+    );
+
+    renderWithProviders(<AppContent />, {
+      routerProps: { initialEntries: ["/admin"] },
+    });
+
+    expect(
+      await screen.findByRole("button", { name: /sign in/i })
+    ).toBeInTheDocument();
   });
 
   it("renders the full App wrapper", () => {
