@@ -5,10 +5,64 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/workos/workos-go/v4/pkg/usermanagement"
+	"github.com/workos/workos-go/v4/pkg/workos_errors"
 )
+
+// ErrProviderRejected means WorkOS answered and refused the request (an HTTP
+// 4xx such as invalid_grant for a revoked refresh token, or 404 for a deleted
+// user). Any other WorkOS error (network, timeout, 408, 429, 5xx) is
+// transient and does not wrap it.
+var ErrProviderRejected = errors.New("rejected by WorkOS")
+
+// classify wraps err with ErrProviderRejected when WorkOS refused the request.
+func classify(op string, err error) error {
+	if status, ok := workosStatus(err); ok && status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+		return fmt.Errorf("%s: %w: %v", op, ErrProviderRejected, err)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+// workosStatus extracts the HTTP status from a workos-go error: a generic
+// workos_errors.HTTPError (value or pointer) or one of the structured
+// authentication errors that embed it.
+func workosStatus(err error) (int, bool) {
+	var v workos_errors.HTTPError
+	if errors.As(err, &v) {
+		return v.Code, true
+	}
+	var p *workos_errors.HTTPError
+	if errors.As(err, &p) && p != nil {
+		return p.Code, true
+	}
+	var (
+		e1 *workos_errors.EmailVerificationRequiredError
+		e2 *workos_errors.MFAEnrollmentError
+		e3 *workos_errors.MFAChallengeError
+		e4 *workos_errors.OrganizationSelectionRequiredError
+		e5 *workos_errors.SSORequiredError
+		e6 *workos_errors.OrganizationAuthenticationMethodsRequiredError
+	)
+	switch {
+	case errors.As(err, &e1):
+		return e1.HTTPError.Code, true
+	case errors.As(err, &e2):
+		return e2.HTTPError.Code, true
+	case errors.As(err, &e3):
+		return e3.HTTPError.Code, true
+	case errors.As(err, &e4):
+		return e4.HTTPError.Code, true
+	case errors.As(err, &e5):
+		return e5.HTTPError.Code, true
+	case errors.As(err, &e6):
+		return e6.HTTPError.Code, true
+	}
+	return 0, false
+}
 
 // User is the WorkOS user profile fields the API uses.
 type User struct {
@@ -30,7 +84,8 @@ type WorkOSConfig struct {
 }
 
 // WorkOSClient adapts the WorkOS user-management API (workos-go/v4) to the
-// calls the API makes. It implements TokenRefresher.
+// calls the API makes. It implements TokenRefresher and UserLookup, whose
+// errors wrap ErrProviderRejected only when WorkOS refused the request.
 type WorkOSClient struct {
 	um       *usermanagement.Client
 	clientID string
@@ -89,14 +144,15 @@ func (c *WorkOSClient) AuthenticateWithCode(ctx context.Context, code string) (A
 	}, nil
 }
 
-// Refresh exchanges a refresh token for a new (rotated) token pair.
+// Refresh exchanges a refresh token for a new (rotated) token pair. A
+// malformed response is treated as transient.
 func (c *WorkOSClient) Refresh(ctx context.Context, refreshToken string) (Session, error) {
 	res, err := c.um.AuthenticateWithRefreshToken(ctx, usermanagement.AuthenticateWithRefreshTokenOpts{
 		ClientID:     c.clientID,
 		RefreshToken: refreshToken,
 	})
 	if err != nil {
-		return Session{}, fmt.Errorf("workos refresh: %w", err)
+		return Session{}, classify("workos refresh", err)
 	}
 	if res.AccessToken == "" || res.RefreshToken == "" {
 		return Session{}, errors.New("workos refresh: response missing tokens")
@@ -108,7 +164,7 @@ func (c *WorkOSClient) Refresh(ctx context.Context, refreshToken string) (Sessio
 func (c *WorkOSClient) GetUser(ctx context.Context, userID string) (User, error) {
 	u, err := c.um.GetUser(ctx, usermanagement.GetUserOpts{User: userID})
 	if err != nil {
-		return User{}, fmt.Errorf("workos get user: %w", err)
+		return User{}, classify("workos get user", err)
 	}
 	return toUser(u), nil
 }

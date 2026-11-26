@@ -3,6 +3,7 @@ package middleware
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/anbangz/react_personal/backend/internal/auth"
@@ -16,7 +17,7 @@ type AdminAuthConfig struct {
 	// are ignored and only the API key is accepted).
 	Sessions *auth.SessionManager
 	// AllowedOrigin is the only Origin accepted on cookie-authenticated
-	// unsafe requests (CSRF defence in depth beside SameSite=Strict).
+	// unsafe requests (the CSRF defence; the cookie is SameSite=Lax).
 	AllowedOrigin string
 }
 
@@ -28,7 +29,8 @@ type AdminAuthConfig struct {
 //     methods need Origin == AllowedOrigin (403), checked before the session
 //     is verified so a cross-site request can never trigger a refresh; then
 //     the session must authenticate (401), possibly refreshing and re-setting
-//     the cookie.
+//     the cookie; if WorkOS or its JWKS is temporarily unreachable it is 503
+//     so the browser does not treat it as a sign-out.
 //   - Otherwise: 401, with the same body as before.
 func AdminAuth(cfg AdminAuthConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -59,6 +61,11 @@ func AdminAuth(cfg AdminAuthConfig) func(http.Handler) http.Handler {
 			}
 
 			claims, err := cfg.Sessions.Authenticate(w, r)
+			if errors.Is(err, auth.ErrSessionUnavailable) {
+				logger.Warn(r.Context(), "session check unavailable", "reason", err.Error())
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": SessionUnavailableMessage})
+				return
+			}
 			if err != nil {
 				logger.Warn(r.Context(), "session authentication failed", "reason", err.Error())
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired session"})
@@ -68,6 +75,10 @@ func AdminAuth(cfg AdminAuthConfig) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// SessionUnavailableMessage is the 503 error body when a session cannot be
+// checked because WorkOS is temporarily unreachable.
+const SessionUnavailableMessage = "sign-in service temporarily unavailable"
 
 func isUnsafeMethod(method string) bool {
 	switch method {

@@ -9,10 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,8 +30,10 @@ const (
 
 // JWKS is an httptest server publishing one RSA public key.
 type JWKS struct {
-	Server *httptest.Server
-	Key    *rsa.PrivateKey
+	Server  *httptest.Server
+	Key     *rsa.PrivateKey
+	handler http.Handler
+	down    atomic.Bool
 }
 
 // NewJWKS starts a JWKS server with a fresh RSA key; it is closed on cleanup.
@@ -49,16 +53,28 @@ func NewJWKS(t testing.TB) *JWKS {
 	if err != nil {
 		t.Fatalf("marshal jwks: %v", err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	j := &JWKS{Key: key}
+	j.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if j.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	return &JWKS{Server: srv, Key: key}
+	})
+	j.Server = httptest.NewServer(j.handler)
+	t.Cleanup(j.Server.Close)
+	return j
 }
 
 // URL is the JWKS endpoint.
 func (j *JWKS) URL() string { return j.Server.URL }
+
+// Handler serves the JWKS document, e.g. from a fake WorkOS API server.
+func (j *JWKS) Handler() http.Handler { return j.handler }
+
+// SetDown makes the JWKS endpoint answer 503 (true) or serve keys (false).
+func (j *JWKS) SetDown(down bool) { j.down.Store(down) }
 
 // NewRSAKey generates a 2048-bit RSA key.
 func NewRSAKey(t testing.TB) *rsa.PrivateKey {
@@ -79,6 +95,8 @@ type TokenOpts struct {
 	Expiry   time.Time
 	Key      *rsa.PrivateKey // defaults to the JWKS key
 	KeyID    string
+	// NoClientID omits the client_id claim.
+	NoClientID bool
 }
 
 // Token mints an RS256 access token shaped like a WorkOS AuthKit token.
@@ -105,14 +123,18 @@ func (j *JWKS) Token(t testing.TB, o TokenOpts) string {
 	if o.KeyID == "" {
 		o.KeyID = KeyID
 	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"sub":       o.Sub,
 		"sid":       o.SID,
 		"iss":       o.Issuer,
 		"client_id": o.ClientID,
 		"exp":       o.Expiry.Unix(),
 		"iat":       time.Now().Add(-time.Minute).Unix(),
-	})
+	}
+	if o.NoClientID {
+		delete(claims, "client_id")
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = o.KeyID
 	s, err := tok.SignedString(o.Key)
 	if err != nil {
@@ -130,7 +152,12 @@ type Refresher struct {
 	Before func()
 }
 
-var ErrRefreshFailed = errors.New("refresh failed")
+var (
+	// ErrRefreshFailed is WorkOS rejecting the refresh token (e.g. invalid_grant).
+	ErrRefreshFailed = fmt.Errorf("%w: invalid_grant", auth.ErrProviderRejected)
+	// ErrProviderDown is a transient WorkOS failure (network error, 5xx).
+	ErrProviderDown = errors.New("workos unreachable")
+)
 
 // Refresh records the call and returns Next or Err.
 func (f *Refresher) Refresh(ctx context.Context, refreshToken string) (auth.Session, error) {
@@ -148,6 +175,61 @@ func (f *Refresher) Refresh(ctx context.Context, refreshToken string) (auth.Sess
 
 // CallCount is safe for concurrent use.
 func (f *Refresher) CallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.Calls)
+}
+
+// AdminEmail is on the allowlist returned by Admins.
+const AdminEmail = "admin@example.com"
+
+// AdminUser is the verified admin whose ID is the default token subject.
+func AdminUser() auth.User {
+	return auth.User{ID: "user_01TEST", Email: AdminEmail, FirstName: "Ada", LastName: "Admin", EmailVerified: true}
+}
+
+// Admins is an allowlist holding AdminEmail plus any extra emails.
+func Admins(t testing.TB, extra ...string) auth.Allowlist {
+	t.Helper()
+	a, err := auth.NewAllowlist(append([]string{AdminEmail}, extra...))
+	if err != nil {
+		t.Fatalf("NewAllowlist: %v", err)
+	}
+	return a
+}
+
+// Users is a fake auth.UserLookup.
+type Users struct {
+	mu    sync.Mutex
+	Users map[string]auth.User
+	Err   error
+	Calls []string
+}
+
+// NewUsers returns a lookup that knows AdminUser.
+func NewUsers() *Users {
+	u := AdminUser()
+	return &Users{Users: map[string]auth.User{u.ID: u}}
+}
+
+// GetUser records the call and returns the user, Err, or a rejection for an
+// unknown id (as WorkOS answers 404).
+func (f *Users) GetUser(ctx context.Context, userID string) (auth.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, userID)
+	if f.Err != nil {
+		return auth.User{}, f.Err
+	}
+	u, ok := f.Users[userID]
+	if !ok {
+		return auth.User{}, fmt.Errorf("%w: user not found", auth.ErrProviderRejected)
+	}
+	return u, nil
+}
+
+// CallCount is safe for concurrent use.
+func (f *Users) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.Calls)

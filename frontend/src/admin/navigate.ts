@@ -5,3 +5,8 @@
 export function navigateTo(url: string): void {
   window.location.assign(url);
 }
+
+/** Full-page navigation that replaces the current history entry. */
+export function replaceTo(url: string): void {
+  window.location.replace(url);
+}

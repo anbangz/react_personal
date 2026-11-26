@@ -21,6 +21,9 @@ const (
 	testAllowedOrigin = "https://anbangz.me"
 )
 
+// sessionCookieName is the session cookie name with Secure cookies.
+var sessionCookieName = auth.DefaultCookieName(true)
+
 // memPostRepo is a minimal in-memory repository.PostRepository.
 type memPostRepo struct{ posts []model.Post }
 
@@ -88,6 +91,7 @@ type adminEnv struct {
 	jwks      *authtest.JWKS
 	sealer    *auth.Sealer
 	refresher *authtest.Refresher
+	users     *authtest.Users
 	repo      *memPostRepo
 }
 
@@ -99,6 +103,7 @@ func newAdminEnv(t *testing.T, withSessions bool) *adminEnv {
 		t.Fatalf("NewSealer: %v", err)
 	}
 	refresher := &authtest.Refresher{}
+	users := authtest.NewUsers()
 	repo := &memPostRepo{posts: []model.Post{
 		{Slug: "published-post", Title: "Published", Content: "hi", Published: true},
 		{Slug: "draft-post", Title: "Draft", Content: "wip", Published: false},
@@ -114,6 +119,8 @@ func newAdminEnv(t *testing.T, withSessions bool) *adminEnv {
 			Sealer:    sealer,
 			Verifier:  verifier,
 			Refresher: refresher,
+			Users:     users,
+			Admins:    authtest.Admins(t),
 			Secure:    true,
 		})
 		if err != nil {
@@ -127,7 +134,7 @@ func newAdminEnv(t *testing.T, withSessions bool) *adminEnv {
 		AllowedOrigin: testAllowedOrigin,
 		Sessions:      sessions,
 	})
-	return &adminEnv{router: router, jwks: jwks, sealer: sealer, refresher: refresher, repo: repo}
+	return &adminEnv{router: router, jwks: jwks, sealer: sealer, refresher: refresher, users: users, repo: repo}
 }
 
 func (e *adminEnv) sealedCookie(t *testing.T, access, refresh string) *http.Cookie {
@@ -136,7 +143,7 @@ func (e *adminEnv) sealedCookie(t *testing.T, access, refresh string) *http.Cook
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	return &http.Cookie{Name: auth.DefaultCookieName, Value: v}
+	return &http.Cookie{Name: sessionCookieName, Value: v}
 }
 
 func (e *adminEnv) validCookie(t *testing.T) *http.Cookie {
@@ -188,7 +195,7 @@ func TestAdminAuth_ValidSessionCookieReachesAdmin(t *testing.T) {
 	if env.refresher.CallCount() != 0 {
 		t.Fatalf("valid token must not be refreshed")
 	}
-	if c := findSetCookie(rec, auth.DefaultCookieName); c != nil {
+	if c := findSetCookie(rec, sessionCookieName); c != nil {
 		t.Fatalf("valid session must not re-set the cookie, got %v", c)
 	}
 }
@@ -210,11 +217,11 @@ func TestAdminAuth_ExpiredTokenIsRefreshedAndCookieReset(t *testing.T) {
 	if len(env.refresher.Calls) != 1 || env.refresher.Calls[0] != "refresh-1" {
 		t.Fatalf("expected one refresh with the cookie's refresh token, got %v", env.refresher.Calls)
 	}
-	c := findSetCookie(rec, auth.DefaultCookieName)
+	c := findSetCookie(rec, sessionCookieName)
 	if c == nil {
 		t.Fatalf("expected the session cookie to be re-set")
 	}
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" {
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
 		t.Fatalf("re-set cookie has wrong attributes: %+v", c)
 	}
 	got, err := env.sealer.Open(c.Value)
@@ -260,9 +267,9 @@ func TestAdminAuth_InvalidCookiesAre401(t *testing.T) {
 
 	cases := map[string]*http.Cookie{
 		"missing":       nil,
-		"tampered":      {Name: auth.DefaultCookieName, Value: string(tampered)},
-		"garbage":       {Name: auth.DefaultCookieName, Value: "not-a-sealed-value"},
-		"foreign key":   {Name: auth.DefaultCookieName, Value: foreignSealed},
+		"tampered":      {Name: sessionCookieName, Value: string(tampered)},
+		"garbage":       {Name: sessionCookieName, Value: "not-a-sealed-value"},
+		"foreign key":   {Name: sessionCookieName, Value: foreignSealed},
 		"bad signature": env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{Key: otherKey}), "r"),
 		"wrong issuer":  env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{Issuer: "https://evil.test"}), "r"),
 		"wrong client":  env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{ClientID: "client_other"}), "r"),

@@ -54,6 +54,7 @@ export const PostArticle: React.FunctionComponent<PostArticleProps> = ({ post })
             {photos.map((photo, idx) => (
               <button
                 key={idx}
+                type="button"
                 className="blog-post-page__gallery-btn"
                 onClick={() => {
                   setLightboxIndex(idx);

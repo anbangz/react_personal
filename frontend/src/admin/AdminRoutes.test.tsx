@@ -8,11 +8,17 @@ import { createMockPost } from "../mocks/factories";
 import { renderWithProviders } from "../test-utils";
 import { BlogPost } from "../blog/types";
 import { AdminRoutes } from "./AdminRoutes";
-import { navigateTo } from "./navigate";
+import { navigateTo, replaceTo } from "./navigate";
+import * as canonicalHost from "./canonicalHost";
 
-jest.mock("./navigate", () => ({ navigateTo: jest.fn() }));
+jest.mock("./navigate", () => ({ navigateTo: jest.fn(), replaceTo: jest.fn() }));
 
 const mockNavigateTo = navigateTo as jest.MockedFunction<typeof navigateTo>;
+const mockReplaceTo = replaceTo as jest.MockedFunction<typeof replaceTo>;
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+});
 
 const user = {
   id: "user_1",
@@ -332,5 +338,109 @@ describe("AdminRoutes editor and preview stubs", () => {
     renderAdmin("/admin/preview/my-slug");
     expect(await screen.findByRole("heading", { name: /preview/i })).toBeInTheDocument();
     expect(screen.getByText(/my-slug/)).toBeInTheDocument();
+  });
+});
+
+describe("AdminRoutes session expiry", () => {
+  it("explains an expired session (401 mid-use) and that unsaved changes are kept", async () => {
+    signedIn();
+    server.use(
+      http.get("*/admin/posts", () =>
+        HttpResponse.json({ error: "unauthorized" }, { status: 401 })
+      )
+    );
+    renderAdmin("/admin");
+
+    expect(
+      await screen.findByText(
+        "Your session expired. Sign in again \u2014 your unsaved changes are kept."
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("does not talk about an expired session on a first visit", async () => {
+    signedOut();
+    renderAdmin("/admin");
+
+    await screen.findByRole("button", { name: /sign in/i });
+    expect(screen.queryByText(/session expired/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("AdminRoutes sign-in service unavailable (503)", () => {
+  it("shows a retryable error, not the signed-out screen, then recovers on Retry", async () => {
+    let calls = 0;
+    server.use(
+      http.get("*/auth/me", (): Response => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json({ error: "sign-in is temporarily unavailable" }, { status: 503 })
+          : HttpResponse.json(user);
+      }),
+      http.get("*/admin/posts", () => postsPage([], 0))
+    );
+    renderAdmin("/admin");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /sign-in is temporarily unavailable/
+    );
+    expect(screen.queryByRole("button", { name: /sign in/i })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /retry/i }));
+    expect(await screen.findByRole("button", { name: /sign out/i })).toBeInTheDocument();
+  });
+
+  it("an admin call that gets 503 stays signed in with an inline error", async () => {
+    signedIn();
+    server.use(
+      http.get("*/admin/posts", () =>
+        HttpResponse.json({ error: "sign-in is temporarily unavailable" }, { status: 503 })
+      )
+    );
+    renderAdmin("/admin");
+
+    expect(await screen.findByText(/sign-in is temporarily unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sign out/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+  });
+});
+
+describe("AdminRoutes sign-in button", () => {
+  it("is the primary button", async () => {
+    signedOut();
+    renderAdmin("/admin");
+
+    const button = await screen.findByRole("button", { name: "Sign in" });
+    expect(button).toHaveClass("button", "is-primary");
+  });
+
+  it("offers a different account after error=forbidden", async () => {
+    signedOut();
+    renderAdmin("/admin?error=forbidden");
+
+    expect(
+      await screen.findByRole("button", { name: "Sign in with a different account" })
+    ).toHaveClass("is-primary");
+  });
+});
+
+describe("AdminRoutes on www", () => {
+  it("redirects www.anbangz.me to the apex before any API call", async () => {
+    let meCalls = 0;
+    server.use(
+      http.get("*/auth/me", () => {
+        meCalls += 1;
+        return HttpResponse.json(user);
+      })
+    );
+    const spy = jest
+      .spyOn(canonicalHost, "apexRedirectUrl")
+      .mockReturnValue("https://anbangz.me/admin/new");
+    renderAdmin("/admin/new");
+
+    expect(mockReplaceTo).toHaveBeenCalledWith("https://anbangz.me/admin/new");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(meCalls).toBe(0);
+    spy.mockRestore();
   });
 });

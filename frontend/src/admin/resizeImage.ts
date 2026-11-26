@@ -56,7 +56,24 @@ function decodeWithImageElement(file: File): Promise<DecodedImage> {
   });
 }
 
+const HEIC_MESSAGE =
+  "HEIC photos aren't supported in this browser — export as JPEG and try again.";
+
+function isHeic(file: File): boolean {
+  return /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
+}
+
 async function decode(file: File): Promise<DecodedImage> {
+  try {
+    return await decodeAny(file);
+  } catch (err) {
+    // Only Safari decodes HEIC/HEIF; elsewhere say what to do instead.
+    if (isHeic(file)) throw new Error(HEIC_MESSAGE);
+    throw err;
+  }
+}
+
+async function decodeAny(file: File): Promise<DecodedImage> {
   if (typeof window.createImageBitmap === "function") {
     try {
       const bitmap = await window.createImageBitmap(file, {

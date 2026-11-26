@@ -10,7 +10,7 @@ import { BlogPost, Photo } from "../../blog/types";
 import { Blog } from "../../views/blog/Blog";
 import { AdminRoutes } from "../AdminRoutes";
 
-jest.mock("../navigate", () => ({ navigateTo: jest.fn() }));
+jest.mock("../navigate", () => ({ navigateTo: jest.fn(), replaceTo: jest.fn() }));
 
 const user = {
   id: "user_1",
@@ -136,10 +136,16 @@ interface CanvasCall {
 let api: FakeApi;
 let canvasCalls: CanvasCall[];
 
+let scrollIntoView: jest.Mock;
+
 beforeEach(() => {
+  window.sessionStorage.clear();
   api = new FakeApi();
   api.install();
   canvasCalls = [];
+  // jsdom has no layout, so no scrollIntoView.
+  scrollIntoView = jest.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
 
   // jsdom has no image decoding or canvas; fake a 4032x3024 phone photo.
   Object.defineProperty(window, "createImageBitmap", {
@@ -475,5 +481,303 @@ describe("AdminEditor not found (R5)", () => {
       await userEvent.click(screen.getByRole("link", { name: /back to posts/i }));
     });
     expect(await screen.findByRole("heading", { name: /^posts$/i })).toBeInTheDocument();
+  });
+});
+
+const NEW_DRAFT_KEY = "blog-admin-draft:new";
+
+function unauthorized(): Response {
+  return json({ error: "unauthorized" }, { status: 401 });
+}
+
+describe("AdminEditor drafts are never lost", () => {
+  it("a 401 on save keeps the draft; after signing in again it is restored", async () => {
+    const { unmount } = renderAt("/admin/new");
+    await userEvent.type(await waitForEditor(), "Lost Trip");
+    await userEvent.type(screen.getByLabelText(/^content/i), "Important words");
+    expect(window.sessionStorage.getItem(NEW_DRAFT_KEY)).toContain("Important words");
+
+    server.use(http.post("*/admin/posts", () => unauthorized()));
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+
+    expect(
+      await screen.findByText(
+        "Your session expired. Sign in again \u2014 your unsaved changes are kept."
+      )
+    ).toBeInTheDocument();
+    unmount();
+
+    // Back from AuthKit via returnTo=/admin/new.
+    server.resetHandlers();
+    api.install();
+    renderAt("/admin/new");
+
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Lost Trip"));
+    expect(screen.getByLabelText(/^content/i)).toHaveValue("Important words");
+    expect(screen.getByLabelText(/^slug/i)).toHaveValue("lost-trip");
+    expect(screen.getByText("Restored unsaved changes")).toBeInTheDocument();
+  });
+
+  it("navigating away and back restores edits to an existing post; Discard reverts them", async () => {
+    api.posts = [createMockPost({ slug: "existing", title: "Old title", content: "Old body" })];
+    renderAt("/admin/edit/existing");
+    const title = await waitForEditor();
+    await waitFor(() => expect(title).toHaveValue("Old title"));
+
+    await userEvent.clear(title);
+    await userEvent.type(title, "Edited title");
+    await userEvent.click(screen.getByRole("link", { name: /back to posts/i }));
+
+    const row = (await screen.findByText("Old title")).closest("li")!;
+    await userEvent.click(within(row).getByRole("link", { name: /edit/i }));
+
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Edited title"));
+    expect(screen.getByText("Restored unsaved changes")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /discard/i }));
+    expect(screen.getByLabelText(/^title/i)).toHaveValue("Old title");
+    expect(screen.queryByText("Restored unsaved changes")).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem("blog-admin-draft:existing")).toBeNull();
+  });
+
+  it("ignores a stored draft that matches the saved post", async () => {
+    const post = createMockPost({ slug: "same", title: "Same", summary: "", content: "Body" });
+    api.posts = [post];
+    window.sessionStorage.setItem(
+      "blog-admin-draft:same",
+      JSON.stringify({
+        title: "Same",
+        slug: "same",
+        summary: "",
+        content: "Body",
+        photos: [],
+        published: true,
+      })
+    );
+    renderAt("/admin/edit/same");
+
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Same"));
+    expect(screen.queryByText("Restored unsaved changes")).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem("blog-admin-draft:same")).toBeNull();
+  });
+
+  it("clears the draft after a successful save and after creating a post", async () => {
+    api.posts = [createMockPost({ slug: "saved", title: "Keep it" })];
+    const { unmount } = renderAt("/admin/edit/saved");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Keep it"));
+    await userEvent.type(screen.getByLabelText(/^content/i), " more");
+    expect(window.sessionStorage.getItem("blog-admin-draft:saved")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(await screen.findByText(/^Saved$/)).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("blog-admin-draft:saved")).toBeNull();
+    unmount();
+
+    renderAt("/admin/new");
+    await userEvent.type(await waitForEditor(), "Brand New");
+    expect(window.sessionStorage.getItem(NEW_DRAFT_KEY)).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(await screen.findByRole("heading", { name: /edit post/i })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(NEW_DRAFT_KEY)).toBeNull();
+    expect(window.sessionStorage.getItem("blog-admin-draft:brand-new")).toBeNull();
+  });
+});
+
+describe("AdminEditor 503 while saving", () => {
+  it("shows a retryable inline error and stays signed in", async () => {
+    api.posts = [createMockPost({ slug: "busy", title: "Busy" })];
+    renderAt("/admin/edit/busy");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Busy"));
+    await userEvent.type(screen.getByLabelText(/^content/i), " edit");
+
+    let first = true;
+    server.use(
+      http.put("*/admin/posts/:slug", () => {
+        if (first) {
+          first = false;
+          return json({ error: "sign-in is temporarily unavailable" }, { status: 503 });
+        }
+        return undefined;
+      })
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "sign-in is temporarily unavailable"
+    );
+    expect(screen.queryByRole("button", { name: /sign in/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^content/i)).toHaveValue("Hello world edit");
+
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(await screen.findByText(/^Saved$/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("AdminEditor photos appear once", () => {
+  it("explains next to Insert that gallery photos already show at the top of the post", async () => {
+    api.posts = [
+      createMockPost({
+        slug: "trip",
+        title: "Trip",
+        photos: [createMockPhoto({ src: "https://photos.example.com/one.jpg", caption: "One" })],
+      }),
+    ];
+    renderAt("/admin/edit/trip");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Trip"));
+
+    expect(
+      screen.getByRole("button", { name: /insert photo 1/i })
+    ).toHaveAccessibleDescription(/gallery photos already appear at the top of the post/i);
+  });
+});
+
+describe("AdminEditor live preview", () => {
+  it("renders the post as readers see it: title, date, gallery with captions, and body", async () => {
+    api.posts = [
+      createMockPost({
+        slug: "trip",
+        title: "Trip",
+        content: "Intro",
+        createdAt: "2026-03-02T00:00:00Z",
+        photos: [createMockPhoto({ src: "https://photos.example.com/one.jpg", caption: "Beach" })],
+      }),
+    ];
+    renderAt("/admin/edit/trip");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Trip"));
+
+    const preview = screen.getByRole("region", { name: /preview/i });
+    expect(within(preview).getByRole("heading", { level: 1, name: "Trip" })).toBeInTheDocument();
+    expect(within(preview).getByText("March 2, 2026")).toBeInTheDocument();
+    expect(within(preview).getByRole("img", { name: "Beach" })).toHaveAttribute(
+      "src",
+      "https://photos.example.com/one.jpg"
+    );
+    expect(within(preview).getByText("Intro")).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText(/caption for photo 1/i), " day");
+    expect(within(preview).getByRole("img", { name: "Beach day" })).toBeInTheDocument();
+
+    // Opening a preview photo shows the lightbox and does not save.
+    await userEvent.click(within(preview).getByRole("button", { name: /view photo: beach day/i }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(api.updateBodies).toHaveLength(0);
+  });
+});
+
+describe("AdminEditor error region", () => {
+  it("shows one error at a time and clears it when the next action starts", async () => {
+    api.failUploads = true;
+    renderAt("/admin/new");
+    await waitForEditor();
+    await userEvent.upload(screen.getByLabelText(/add photos/i), photoFile("beach.jpg", "image/jpeg"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/S3 down/);
+
+    // Saving without a title: the upload error is replaced by the save error.
+    await userEvent.type(screen.getByLabelText(/^content/i), "Body");
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("title is required"));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText(/S3 down/)).not.toBeInTheDocument();
+
+    // Starting an upload clears the save error.
+    api.failUploads = false;
+    await userEvent.upload(screen.getByLabelText(/add photos/i), photoFile("ok.jpg", "image/jpeg"));
+    await screen.findByRole("list", { name: /photos/i });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("explains an unreachable server in plain words", async () => {
+    api.posts = [createMockPost({ slug: "offline", title: "Offline" })];
+    renderAt("/admin/edit/offline");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Offline"));
+    server.use(http.put("*/admin/posts/:slug", () => HttpResponse.error()));
+
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Can't reach the server. Check your connection and try again."
+    );
+  });
+});
+
+describe("AdminEditor slug errors", () => {
+  it("marks, focuses and scrolls to the slug field, with the message next to it", async () => {
+    api.posts = [createMockPost({ slug: "taken", title: "Taken" })];
+    renderAt("/admin/new");
+    await userEvent.type(await waitForEditor(), "Taken");
+    const slug = screen.getByLabelText(/^slug/i);
+    expect(slug).not.toHaveAttribute("aria-invalid", "true");
+
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+
+    await waitFor(() => expect(slug).toHaveAttribute("aria-invalid", "true"));
+    expect(slug).toHaveFocus();
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(slug).toHaveAccessibleDescription(/slug already exists: taken/);
+
+    // Editing the slug clears the invalid state.
+    await userEvent.type(slug, "-2");
+    expect(slug).not.toHaveAttribute("aria-invalid", "true");
+  });
+});
+
+describe("AdminEditor insert focus", () => {
+  it("returns focus to the content with the caret after the inserted photo", async () => {
+    api.posts = [
+      createMockPost({
+        slug: "trip",
+        title: "Trip",
+        content: "Intro",
+        photos: [createMockPhoto({ src: "https://photos.example.com/one.jpg", caption: "One" })],
+      }),
+    ];
+    renderAt("/admin/edit/trip");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Trip"));
+
+    await userEvent.click(screen.getByRole("button", { name: /insert photo 1/i }));
+
+    const content = screen.getByLabelText(/^content/i) as HTMLTextAreaElement;
+    const expected = "Intro\n\n![One](https://photos.example.com/one.jpg)";
+    expect(content).toHaveValue(expected);
+    expect(content).toHaveFocus();
+    expect(content.selectionStart).toBe(expected.length);
+    expect(content.selectionEnd).toBe(expected.length);
+  });
+});
+
+describe("AdminEditor after creating", () => {
+  it("says the post was created and links to it on the site once published", async () => {
+    renderAt("/admin/new");
+    await userEvent.type(await waitForEditor(), "Live Now");
+    await userEvent.click(screen.getByLabelText(/^published/i));
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+
+    expect(await screen.findByText("Created \u2014 now editing")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /view on site/i })).toHaveAttribute(
+      "href",
+      "/blog/live-now"
+    );
+  });
+
+  it("has no site link for a draft", async () => {
+    renderAt("/admin/new");
+    await userEvent.type(await waitForEditor(), "Still Draft");
+    await userEvent.click(screen.getByRole("button", { name: /^save/i }));
+
+    expect(await screen.findByText("Created \u2014 now editing")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /view on site/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("AdminEditor layout", () => {
+  it("keeps Delete post away from Save and Open preview", async () => {
+    api.posts = [createMockPost({ slug: "layout", title: "Layout" })];
+    renderAt("/admin/edit/layout");
+    await waitFor(() => expect(screen.getByLabelText(/^title/i)).toHaveValue("Layout"));
+
+    const save = screen.getByRole("button", { name: /^save/i });
+    const del = screen.getByRole("button", { name: /delete post/i });
+    expect(save.closest(".admin-editor__actions")).not.toBeNull();
+    expect(del.closest(".admin-editor__actions")).toBeNull();
+    expect(del.closest(".admin-editor__danger-zone")).not.toBeNull();
   });
 });

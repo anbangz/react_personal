@@ -31,10 +31,13 @@ type authSetup struct {
 
 // loadAuth wires WorkOS sign-in from the environment:
 //
-//	WORKOS_CLIENT_ID, WORKOS_REDIRECT_URI, ADMIN_EMAILS (comma-separated)
+//	WORKOS_CLIENT_ID, WORKOS_REDIRECT_URI
+//	ADMIN_EMAILS or ADMIN_EMAILS_SECRET_ARN (comma-separated; each entry must
+//	  be plain ASCII without whitespace, or sign-in stays disabled)
 //	WORKOS_API_KEY or WORKOS_API_KEY_SECRET_ARN
 //	SESSION_KEY or SESSION_KEY_SECRET_ARN (base64 of 32 random bytes)
 //	FRONTEND_URL (default opts.AllowedOrigin), COOKIE_SECURE (default true)
+//	WORKOS_ISSUER (default https://api.workos.com/user_management/<client id>)
 //
 // Any missing or unreadable value returns a zero authSetup and an error that
 // says why; the caller logs it and serves with cookie auth disabled. It never
@@ -48,15 +51,20 @@ func loadAuth(ctx context.Context, sm secretGetter, opts authOptions) (authSetup
 	if redirectURI == "" {
 		return authSetup{}, errors.New("WORKOS_REDIRECT_URI is not set")
 	}
-	admins := splitList(os.Getenv("ADMIN_EMAILS"))
-	if len(admins) == 0 {
-		return authSetup{}, errors.New("ADMIN_EMAILS is empty")
-	}
 	frontendURL := getEnv("FRONTEND_URL", opts.AllowedOrigin)
 	if frontendURL == "" {
 		return authSetup{}, errors.New("FRONTEND_URL is not set")
 	}
 	secure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
+
+	rawAdmins, err := resolveEnvOrSecret(ctx, sm, "ADMIN_EMAILS", "ADMIN_EMAILS_SECRET_ARN")
+	if err != nil {
+		return authSetup{}, fmt.Errorf("admin emails: %w", err)
+	}
+	admins, err := auth.NewAllowlist(splitList(rawAdmins))
+	if err != nil {
+		return authSetup{}, fmt.Errorf("ADMIN_EMAILS: %w", err)
+	}
 
 	apiKey, err := resolveEnvOrSecret(ctx, sm, "WORKOS_API_KEY", "WORKOS_API_KEY_SECRET_ARN")
 	if err != nil {
@@ -85,12 +93,13 @@ func loadAuth(ctx context.Context, sm secretGetter, opts authOptions) (authSetup
 	if err != nil {
 		return authSetup{}, err
 	}
-	verifier, err := auth.NewJWKSVerifier(clientID, "", jwksURL)
+	issuer := strings.TrimSpace(os.Getenv("WORKOS_ISSUER"))
+	verifier, err := auth.NewJWKSVerifier(clientID, issuer, jwksURL)
 	if err != nil {
 		return authSetup{}, err
 	}
 	sessions, err := auth.NewSessionManager(auth.SessionManagerConfig{
-		Sealer: sealer, Verifier: verifier, Refresher: workos, Secure: secure,
+		Sealer: sealer, Verifier: verifier, Refresher: workos, Users: workos, Admins: admins, Secure: secure,
 	})
 	if err != nil {
 		return authSetup{}, err
@@ -103,17 +112,20 @@ func loadAuth(ctx context.Context, sm secretGetter, opts authOptions) (authSetup
 			Sessions:      sessions,
 			RedirectURI:   redirectURI,
 			FrontendURL:   frontendURL,
-			AdminEmails:   admins,
+			AllowedOrigin: opts.AllowedOrigin,
+			Admins:        admins,
 			SecureCookies: secure,
 		}),
 	}, nil
 }
 
-// splitList splits a comma-separated value, dropping blank entries.
+// splitList splits a comma-separated value, trimming ASCII whitespace around
+// each entry and dropping blank ones. Other whitespace (inner, or Unicode such
+// as a no-break space) is kept so the allowlist rejects the entry.
 func splitList(s string) []string {
 	var out []string
 	for _, part := range strings.Split(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
+		if part = strings.Trim(part, " \t\r\n"); part != "" {
 			out = append(out, part)
 		}
 	}

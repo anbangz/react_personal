@@ -128,3 +128,47 @@ describe("resizeImage", () => {
     await expect(resizeImage(file)).rejects.toThrow(/couldn't convert/i);
   });
 });
+
+describe("resizeImage HEIC", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete (window as { createImageBitmap?: unknown }).createImageBitmap;
+  });
+
+  function failAllDecoders() {
+    Object.defineProperty(window, "createImageBitmap", {
+      configurable: true,
+      writable: true,
+      value: jest.fn(async () => {
+        throw new Error("bad image");
+      }),
+    });
+    jest.spyOn(URL, "createObjectURL").mockReturnValue("blob:fake");
+    jest.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    jest.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLImageElement
+    ) {
+      setTimeout(() => this.onerror?.(new Event("error")), 0);
+    });
+  }
+
+  const heicMessage =
+    "HEIC photos aren't supported in this browser — export as JPEG and try again.";
+
+  it.each([
+    ["IMG_0001.HEIC", ""],
+    ["IMG_0002.heif", ""],
+    ["photo", "image/heic"],
+    ["photo", "image/heif"],
+  ])("explains an undecodable HEIC/HEIF photo (%j, %j)", async (name, type) => {
+    failAllDecoders();
+    await expect(resizeImage(new File(["raw"], name, { type }))).rejects.toThrow(heicMessage);
+  });
+
+  it("keeps the generic message for other undecodable files", async () => {
+    failAllDecoders();
+    await expect(
+      resizeImage(new File(["raw"], "broken.jpg", { type: "image/jpeg" }))
+    ).rejects.toThrow(/couldn't read broken\.jpg/i);
+  });
+});

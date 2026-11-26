@@ -39,7 +39,7 @@ func TestAuthMe_ExpiredTokenRefreshesAndResetsCookie(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if c := findSetCookie(rec, auth.DefaultCookieName); c == nil || c.Value == "" {
+	if c := findSetCookie(rec, sessionCookieName); c == nil || c.Value == "" {
 		t.Fatalf("expected the refreshed session cookie")
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
@@ -61,20 +61,40 @@ func TestAuthMe_UserLookupFailureIs502(t *testing.T) {
 	errorBody(t, rec)
 }
 
-func TestAuthLogout_ExpiredSessionStillGetsLogoutURLWithoutLeakingRefreshedCookie(t *testing.T) {
+func TestAuthLogout_ExpiredSessionGetsLogoutURLWithoutRefreshing(t *testing.T) {
 	env := newAuthEnv(t)
 	env.refresher.Next = auth.Session{AccessToken: env.jwks.Token(t, authtest.TokenOpts{SID: "session_NEW"}), RefreshToken: "refresh-2"}
 	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
-	req.AddCookie(env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Minute)}), "refresh-1"))
+	req.Header.Set("Origin", testAllowedOrigin)
+	req.AddCookie(env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{SID: "session_OLD", Expiry: time.Now().Add(-time.Minute)}), "refresh-1"))
 
 	rec := env.do(req)
 
-	if !strings.Contains(rec.Body.String(), "session_NEW") {
-		t.Fatalf("expected a logout URL for the session, got %s", rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "session_OLD") {
+		t.Fatalf("expected a logout URL for the expired token's sid, got %d %s", rec.Code, rec.Body.String())
+	}
+	if env.refresher.CallCount() != 0 {
+		t.Fatalf("logout must never refresh, got %d calls", env.refresher.CallCount())
 	}
 	cs := rec.Result().Cookies()
 	if len(cs) != 1 || cs[0].MaxAge >= 0 {
 		t.Fatalf("expected only the clearing Set-Cookie, got %+v", cs)
+	}
+}
+
+func TestAuthLogout_ForgedTokenGetsEmptyURL(t *testing.T) {
+	env := newAuthEnv(t)
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.Header.Set("Origin", testAllowedOrigin)
+	req.AddCookie(env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{SID: "session_X", Key: authtest.NewRSAKey(t)}), "r"))
+
+	rec := env.do(req)
+
+	if strings.TrimSpace(rec.Body.String()) != `{"logoutUrl":""}` {
+		t.Fatalf("expected empty logoutUrl, got %s", rec.Body.String())
+	}
+	if c := findSetCookie(rec, sessionCookieName); c == nil || c.MaxAge >= 0 {
+		t.Fatalf("expected the session cookie to be cleared, got %+v", c)
 	}
 }
 

@@ -93,13 +93,18 @@ func newAuthEnv(t *testing.T) *authEnv {
 		codeResults: map[string]auth.AuthResult{},
 		users:       map[string]auth.User{adminUser.ID: adminUser},
 	}
-	sessions := sessionsFromRouterEnv(t, base)
+	admins, err := auth.NewAllowlist([]string{"anbang@example.com", "other-admin@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := sessionsFromRouterEnv(t, base, provider, admins)
 	ah := NewAuthHandler(AuthHandlerConfig{
 		Provider:      provider,
 		Sessions:      sessions,
 		RedirectURI:   testRedirectURI,
 		FrontendURL:   testFrontendURL,
-		AdminEmails:   []string{"  anbang@example.com ", "other-admin@example.com"},
+		AllowedOrigin: testAllowedOrigin,
+		Admins:        admins,
 		SecureCookies: true,
 	})
 	base.router = NewRouter(RouterConfig{
@@ -113,15 +118,15 @@ func newAuthEnv(t *testing.T) *authEnv {
 }
 
 // sessionsFromRouterEnv builds a SessionManager over the env's JWKS, sealer,
-// and refresher (the same wiring newAdminEnv uses).
-func sessionsFromRouterEnv(t *testing.T, e *adminEnv) *auth.SessionManager {
+// and refresher (the same wiring newAdminEnv uses) with the given users.
+func sessionsFromRouterEnv(t *testing.T, e *adminEnv, users auth.UserLookup, admins auth.Allowlist) *auth.SessionManager {
 	t.Helper()
 	verifier, err := auth.NewJWKSVerifier(authtest.ClientID, authtest.Issuer, e.jwks.URL())
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)
 	}
 	m, err := auth.NewSessionManager(auth.SessionManagerConfig{
-		Sealer: e.sealer, Verifier: verifier, Refresher: e.refresher, Secure: true,
+		Sealer: e.sealer, Verifier: verifier, Refresher: e.refresher, Users: users, Admins: admins, Secure: true,
 	})
 	if err != nil {
 		t.Fatalf("NewSessionManager: %v", err)
@@ -168,7 +173,7 @@ func assertRedirect(t *testing.T, rec *httptest.ResponseRecorder, want string) {
 
 func assertNoSession(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if c := findSetCookie(rec, auth.DefaultCookieName); c != nil && c.Value != "" {
+	if c := findSetCookie(rec, sessionCookieName); c != nil && c.Value != "" {
 		t.Fatalf("expected no session cookie, got %+v", c)
 	}
 }
@@ -271,7 +276,7 @@ func TestAuthCallback_AllowlistedVerifiedUserGetsSession(t *testing.T) {
 	env := newAuthEnv(t)
 	access := env.jwks.Token(t, authtest.TokenOpts{})
 	env.provider.codeResults["code-ok"] = auth.AuthResult{
-		User:    adminUser, // mixed-case email; allowlist entry is lower-case with spaces
+		User:    adminUser, // mixed-case email; allowlist entry is lower-case
 		Session: auth.Session{AccessToken: access, RefreshToken: "refresh-1"},
 	}
 	_, sc, state := env.login(t, "/admin/new")
@@ -280,11 +285,11 @@ func TestAuthCallback_AllowlistedVerifiedUserGetsSession(t *testing.T) {
 
 	assertRedirect(t, rec, testFrontendURL+"/admin/new")
 	assertStateCleared(t, rec)
-	c := findSetCookie(rec, auth.DefaultCookieName)
+	c := findSetCookie(rec, sessionCookieName)
 	if c == nil {
 		t.Fatalf("expected a session cookie")
 	}
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" {
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
 		t.Fatalf("session cookie has wrong attributes: %+v", c)
 	}
 	got, err := env.sealer.Open(c.Value)
@@ -306,6 +311,9 @@ func TestAuthCallback_OtherUsersAreForbidden(t *testing.T) {
 		"not allowlisted": {ID: "user_02", Email: "stranger@example.com", EmailVerified: true},
 		"unverified":      {ID: "user_03", Email: "anbang@example.com", EmailVerified: false},
 		"empty email":     {ID: "user_04", Email: "", EmailVerified: true},
+		"padded email":    {ID: "user_05", Email: " anbang@example.com", EmailVerified: true},
+		"unicode space":   {ID: "user_06", Email: "anbang@example.com\u00a0", EmailVerified: true},
+		"non-ascii":       {ID: "user_07", Email: "anbang@exampl\u0435.com", EmailVerified: true}, // Cyrillic e
 	}
 	for name, user := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -351,7 +359,7 @@ func TestAuthMe_WithoutValidSessionIs401(t *testing.T) {
 	env := newAuthEnv(t)
 	cases := map[string]func(*http.Request){
 		"no cookie":       func(r *http.Request) {},
-		"tampered cookie": func(r *http.Request) { r.AddCookie(&http.Cookie{Name: auth.DefaultCookieName, Value: "garbage"}) },
+		"tampered cookie": func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "garbage"}) },
 		"api key only":    func(r *http.Request) { r.Header.Set("X-API-Key", testAPIKey) },
 		"expired, refresh fails": func(r *http.Request) {
 			env.refresher.Err = authtest.ErrRefreshFailed
@@ -394,7 +402,7 @@ func TestAuthLogout_ClearsCookieAndReturnsLogoutURL(t *testing.T) {
 	if u.Query().Get("return_to") != testFrontendURL {
 		t.Fatalf("expected return_to = frontend home, got %q", u.Query().Get("return_to"))
 	}
-	c := findSetCookie(rec, auth.DefaultCookieName)
+	c := findSetCookie(rec, sessionCookieName)
 	if c == nil || c.MaxAge >= 0 || c.Value != "" {
 		t.Fatalf("expected the session cookie to be cleared, got %+v", c)
 	}
@@ -406,15 +414,59 @@ func TestAuthLogout_ClearsCookieAndReturnsLogoutURL(t *testing.T) {
 // R4
 func TestAuthLogout_WithoutSessionReturnsEmptyURL(t *testing.T) {
 	env := newAuthEnv(t)
-	rec := env.do(httptest.NewRequest(http.MethodPost, "/auth/logout", nil))
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.Header.Set("Origin", testAllowedOrigin)
+	rec := env.do(req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if strings.TrimSpace(rec.Body.String()) != `{"logoutUrl":""}` {
 		t.Fatalf("expected empty logoutUrl, got %s", rec.Body.String())
 	}
-	if c := findSetCookie(rec, auth.DefaultCookieName); c == nil || c.MaxAge >= 0 {
+	if c := findSetCookie(rec, sessionCookieName); c == nil || c.MaxAge >= 0 {
 		t.Fatalf("expected the session cookie to be cleared, got %+v", c)
+	}
+}
+
+func TestAuthLogout_RequiresAllowedOrigin(t *testing.T) {
+	for _, origin := range []string{"", "https://evil.example", "https://anbangz.me.evil.example", "null"} {
+		t.Run(origin, func(t *testing.T) {
+			env := newAuthEnv(t)
+			req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+			if origin != "" {
+				req.Header.Set("Origin", origin)
+			}
+			req.AddCookie(env.validCookie(t))
+
+			rec := env.do(req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+			}
+			errorBody(t, rec)
+			if len(rec.Result().Cookies()) != 0 || len(env.provider.logoutSIDs) != 0 {
+				t.Fatal("a cross-origin logout must not touch the cookie or build a logout URL")
+			}
+		})
+	}
+}
+
+func TestAuthMe_SessionUnavailableIs503(t *testing.T) {
+	env := newAuthEnv(t)
+	env.refresher.Err = authtest.ErrProviderDown
+	req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	req.AddCookie(env.sealedCookie(t, env.jwks.Token(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Minute)}), "r"))
+
+	rec := env.do(req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if msg := errorBody(t, rec); msg != "sign-in service temporarily unavailable" {
+		t.Fatalf("unexpected error %q", msg)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatal("the cookie must be left alone")
 	}
 }
 

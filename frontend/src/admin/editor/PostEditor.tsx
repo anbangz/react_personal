@@ -8,8 +8,9 @@ import {
   getAdminPost,
   updatePost,
 } from "../../api/admin";
-import { MarkdownPreview } from "./MarkdownPreview";
+import { PostPreview } from "./PostPreview";
 import { PhotoManager, PhotosUpdate } from "./PhotoManager";
+import { clearDraft, draftKey, loadDraft, saveDraft } from "./draftStorage";
 import { insertBlock, photoMarkdown } from "./markdown";
 import { slugify } from "./slugify";
 import "./AdminEditor.css";
@@ -33,8 +34,14 @@ const EMPTY_FORM: PostForm = {
 };
 
 /** Navigation state the editor passes to itself after creating a post. */
-export interface EditorLocationState {
-  justSaved?: boolean;
+interface EditorLocationState {
+  created?: boolean;
+}
+
+/** The editor's single error; `field: "slug"` shows it next to the slug input. */
+interface EditorError {
+  message: string;
+  field?: "slug";
 }
 
 type LoadState =
@@ -63,8 +70,50 @@ function orderedPhotos(photos: Photo[]): Photo[] {
   }));
 }
 
+/** Compares what the author can change, independent of key order or `order` fields. */
 function sameForm(a: PostForm, b: PostForm): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  const canonical = (form: PostForm) =>
+    JSON.stringify([
+      form.title,
+      form.slug,
+      form.summary,
+      form.content,
+      form.published,
+      form.photos.map((photo) => [photo.src, photo.caption ?? ""]),
+    ]);
+  return canonical(a) === canonical(b);
+}
+
+function isPostForm(value: unknown): value is PostForm {
+  if (typeof value !== "object" || value === null) return false;
+  const form = value as Record<string, unknown>;
+  return (
+    typeof form.title === "string" &&
+    typeof form.slug === "string" &&
+    typeof form.summary === "string" &&
+    typeof form.content === "string" &&
+    typeof form.published === "boolean" &&
+    Array.isArray(form.photos) &&
+    form.photos.every(
+      (photo: unknown) =>
+        typeof photo === "object" &&
+        photo !== null &&
+        typeof (photo as Record<string, unknown>).src === "string"
+    )
+  );
+}
+
+/** The stored draft when it differs from `saved`; a stale or equal one is dropped. */
+function differingDraft(key: string, saved: PostForm): PostForm | null {
+  const draft = loadDraft(key);
+  if (isPostForm(draft) && !sameForm(draft, saved)) return draft;
+  clearDraft(key);
+  return null;
+}
+
+/** Whether a restored new-post slug was typed by hand (vs. derived from the title). */
+function slugWasEdited(form: PostForm): boolean {
+  return form.slug !== "" && form.slug !== slugify(form.title);
 }
 
 function isAuthError(err: unknown): boolean {
@@ -79,34 +128,46 @@ export interface PostEditorProps {
 export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
   const navigate = useNavigate();
   const location = useLocation();
+  const locationState = location.state as EditorLocationState | null;
   const isNew = slug === undefined;
+  const storageKey = draftKey(slug);
 
-  // Only a "just saved" flag travels in history state. The post itself is always
-  // fetched: history state survives reloads and would otherwise resurrect an
-  // older copy of the post.
-  const [justSaved, setJustSaved] = React.useState(
-    Boolean((location.state as EditorLocationState | null)?.justSaved)
+  // A new post's draft is restored right away; an existing post's once it loads.
+  const [initialDraft] = React.useState(() =>
+    isNew ? differingDraft(storageKey, EMPTY_FORM) : null
   );
+
+  // Only a "just created" flag travels in history state. The post itself is
+  // always fetched: history state survives reloads and would otherwise
+  // resurrect an older copy of the post.
+  const [created, setCreated] = React.useState(Boolean(locationState?.created));
+  const [justSaved, setJustSaved] = React.useState(created);
 
   const [load, setLoad] = React.useState<LoadState>(
     isNew ? { status: "ready" } : { status: "loading" }
   );
-  const [form, setForm] = React.useState<PostForm>(EMPTY_FORM);
+  const [form, setForm] = React.useState<PostForm>(initialDraft ?? EMPTY_FORM);
   const [savedForm, setSavedForm] = React.useState<PostForm>(EMPTY_FORM);
-  const [slugEdited, setSlugEdited] = React.useState(false);
+  const [restored, setRestored] = React.useState(initialDraft !== null);
+  const [createdAt, setCreatedAt] = React.useState(() => new Date().toISOString());
+  const [slugEdited, setSlugEdited] = React.useState(
+    initialDraft ? slugWasEdited(initialDraft) : false
+  );
   const [saving, setSaving] = React.useState(false);
-  const [saveError, setSaveError] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
+  const [error, setError] = React.useState<EditorError | null>(null);
   const [view, setView] = React.useState<"write" | "preview">("write");
 
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
-  const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const cancelDeleteRef = React.useRef<HTMLButtonElement>(null);
 
+  const slugRef = React.useRef<HTMLInputElement>(null);
   const contentRef = React.useRef<HTMLTextAreaElement>(null);
   // Last caret position in the content box; null until the box is used.
   const caretRef = React.useRef<number | null>(null);
+  // Caret to restore (with focus) after an Insert re-renders the content.
+  const pendingCaretRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     if (load.status !== "loading" || slug === undefined) return;
@@ -116,8 +177,11 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
       .then((post) => {
         if (cancelled) return;
         const loaded = formFromPost(post);
-        setForm(loaded);
+        const draft = differingDraft(storageKey, loaded);
+        setForm(draft ?? loaded);
         setSavedForm(loaded);
+        setRestored(draft !== null);
+        setCreatedAt(post.createdAt);
         setLoad({ status: "ready" });
       })
       .catch((err: Error) => {
@@ -132,18 +196,26 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
     return () => {
       cancelled = true;
     };
-  }, [load.status, slug]);
+  }, [load.status, slug, storageKey]);
 
-  // Consume the one-shot "just saved" flag so a reload doesn't show it again.
+  // Consume the one-shot "created" flag so a reload doesn't show it again.
   React.useEffect(() => {
-    if ((location.state as EditorLocationState | null)?.justSaved) {
+    if (locationState?.created) {
       navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
     }
-  }, [location, navigate]);
+  }, [location.pathname, location.search, locationState, navigate]);
 
   const dirty = !sameForm(form, savedForm);
 
-  // Warn before closing or reloading the tab with unsaved edits.
+  // Keep unsaved changes in sessionStorage so leaving the editor (a 401, a link,
+  // a reload) never loses them.
+  React.useEffect(() => {
+    if (load.status !== "ready") return;
+    if (dirty) saveDraft(storageKey, form);
+    else clearDraft(storageKey);
+  }, [dirty, form, load.status, storageKey]);
+
+  // Warn before closing the tab with unsaved edits (sessionStorage dies with it).
   React.useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -158,9 +230,28 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
     if (confirmingDelete) cancelDeleteRef.current?.focus();
   }, [confirmingDelete]);
 
+  React.useEffect(() => {
+    if (error?.field !== "slug" || !slugRef.current) return;
+    slugRef.current.focus();
+    slugRef.current.scrollIntoView?.({ block: "center" });
+  }, [error]);
+
+  React.useLayoutEffect(() => {
+    const caret = pendingCaretRef.current;
+    const textarea = contentRef.current;
+    if (caret === null || !textarea) return;
+    pendingCaretRef.current = null;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+  }, [form.content, view]);
+
   const update = (changes: Partial<PostForm>) => {
     setForm((current) => ({ ...current, ...changes }));
     setJustSaved(false);
+  };
+
+  const clearSlugError = () => {
+    if (error?.field === "slug") setError(null);
   };
 
   const handleTitle = (title: string) => {
@@ -170,12 +261,14 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
       slug: isNew && !slugEdited ? slugify(title) : current.slug,
     }));
     setJustSaved(false);
+    if (isNew && !slugEdited) clearSlugError();
   };
 
   const handleSlug = (value: string) => {
     // Clearing the slug hands it back to the title.
     setSlugEdited(value !== "");
     update({ slug: value });
+    clearSlugError();
   };
 
   const handlePhotos = React.useCallback((change: PhotosUpdate) => {
@@ -183,17 +276,29 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
     setJustSaved(false);
   }, []);
 
+  const handleUploadError = React.useCallback((message: string | null) => {
+    setError(message === null ? null : { message });
+  }, []);
+
   const rememberCaret = () => {
     if (contentRef.current) caretRef.current = contentRef.current.selectionStart;
   };
 
   const handleInsert = (photo: Photo) => {
-    setForm((current) => {
-      const result = insertBlock(current.content, caretRef.current, photoMarkdown(photo));
-      caretRef.current = result.cursor;
-      return { ...current, content: result.text };
-    });
-    setJustSaved(false);
+    const result = insertBlock(form.content, caretRef.current, photoMarkdown(photo));
+    caretRef.current = result.cursor;
+    pendingCaretRef.current = result.cursor;
+    update({ content: result.text });
+    // On narrow screens the content box is hidden while previewing.
+    setView("write");
+  };
+
+  const handleDiscard = () => {
+    clearDraft(storageKey);
+    setForm(savedForm);
+    setSlugEdited(false);
+    setRestored(false);
+    setError(null);
   };
 
   const handleSave = async (event: React.FormEvent) => {
@@ -202,10 +307,10 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
 
     const submitted = form;
     setSaving(true);
-    setSaveError(null);
+    setError(null);
     try {
       if (slug === undefined) {
-        const created = await createPost({
+        const post = await createPost({
           slug: submitted.slug.trim(),
           title: submitted.title,
           summary: submitted.summary,
@@ -213,8 +318,9 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
           photos: orderedPhotos(submitted.photos),
           published: submitted.published,
         });
-        const state: EditorLocationState = { justSaved: true };
-        navigate(`/admin/edit/${encodeURIComponent(created.slug)}`, {
+        clearDraft(storageKey);
+        const state: EditorLocationState = { created: true };
+        navigate(`/admin/edit/${encodeURIComponent(post.slug)}`, {
           replace: true,
           state,
         });
@@ -231,10 +337,17 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
       // request was in flight stay in the form and show as unsaved.
       setSavedForm(submitted);
       setJustSaved(true);
+      setCreated(false);
+      setRestored(false);
       setSaving(false);
     } catch (err) {
+      // A 401 swaps the shell to sign-in; the draft stays in sessionStorage.
       if (isAuthError(err)) return;
-      setSaveError((err as Error).message);
+      const message = (err as Error).message;
+      setError({
+        message: `Couldn't save: ${message}`,
+        field: isNew && /slug/i.test(message) ? "slug" : undefined,
+      });
       setSaving(false);
     }
   };
@@ -242,13 +355,14 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
   const handleDelete = async () => {
     if (slug === undefined) return;
     setDeleting(true);
-    setDeleteError(null);
+    setError(null);
     try {
       await deletePost(slug);
+      clearDraft(storageKey);
       navigate("/admin");
     } catch (err) {
       if (isAuthError(err)) return;
-      setDeleteError((err as Error).message);
+      setError({ message: `Couldn't delete: ${(err as Error).message}` });
       setDeleting(false);
     }
   };
@@ -298,10 +412,26 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
   else if (dirty) saveStatus = "Unsaved changes";
   else if (justSaved) saveStatus = "Saved";
 
+  const slugError = error?.field === "slug" ? error : null;
+
   return (
     <div className="admin-editor">
       {backLink}
       <h1 className="admin-editor__heading">{heading}</h1>
+
+      {created && (
+        <p className="admin-editor__notice" role="status">
+          Created — now editing
+        </p>
+      )}
+      {restored && (
+        <div className="admin-editor__notice" role="status">
+          <span>Restored unsaved changes</span>
+          <button type="button" className="button is-small" onClick={handleDiscard}>
+            Discard
+          </button>
+        </div>
+      )}
 
       <form className="admin-editor__form" onSubmit={handleSave} noValidate>
         <div className="admin-editor__field">
@@ -324,15 +454,22 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
             </label>
             <input
               id="post-slug"
+              ref={slugRef}
               className="admin-editor__input"
               type="text"
               value={form.slug}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
-              aria-describedby="post-slug-hint"
+              aria-invalid={slugError ? true : undefined}
+              aria-describedby={slugError ? "post-slug-error post-slug-hint" : "post-slug-hint"}
               onChange={(e) => handleSlug(e.target.value)}
             />
+            {slugError && (
+              <p id="post-slug-error" className="admin-editor__error" role="alert">
+                {slugError.message}
+              </p>
+            )}
             <p id="post-slug-hint" className="admin-editor__hint">
               Lowercase letters, numbers and hyphens. The post will live at /blog/
               {form.slug || "..."}; the slug can't change after the first save.
@@ -403,7 +540,12 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
               Preview
             </span>
             <div className="admin-editor__preview">
-              <MarkdownPreview title={form.title} content={form.content} />
+              <PostPreview
+                title={form.title}
+                content={form.content}
+                photos={form.photos}
+                createdAt={createdAt}
+              />
             </div>
           </section>
         </div>
@@ -413,6 +555,7 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
           onChange={handlePhotos}
           onInsert={handleInsert}
           onUploadingChange={setUploading}
+          onError={handleUploadError}
         />
 
         <div className="admin-editor__field admin-editor__published">
@@ -428,74 +571,79 @@ export const PostEditor = ({ slug }: PostEditorProps): React.ReactElement => {
           </span>
         </div>
 
-        {saveError && (
-          <p className="admin-editor__error" role="alert">
-            Couldn't save: {saveError}
-          </p>
-        )}
-
         <div className="admin-editor__actions">
+          {error && !slugError && (
+            <p className="admin-editor__error admin-editor__error-region" role="alert">
+              {error.message}
+            </p>
+          )}
           <button
             type="submit"
-            className="button admin-editor__save"
+            className="button is-primary admin-editor__save"
             disabled={saving || uploading}
           >
             Save
           </button>
           {saveStatus && <span className="admin-editor__status">{saveStatus}</span>}
           {slug !== undefined && (
-            <Link
-              to={`/admin/preview/${encodeURIComponent(slug)}`}
-              className="button is-small admin-editor__preview-link"
-            >
-              Open preview
-            </Link>
-          )}
-          {!isNew && (
-            <button
-              type="button"
-              className="button is-small admin-editor__delete"
-              onClick={() => {
-                setDeleteError(null);
-                setConfirmingDelete(true);
-              }}
-              disabled={confirmingDelete}
-            >
-              Delete post
-            </button>
+            <span className="admin-editor__links">
+              {savedForm.published && (
+                <Link to={`/blog/${encodeURIComponent(slug)}`} className="button is-small">
+                  View on site
+                </Link>
+              )}
+              <Link
+                to={`/admin/preview/${encodeURIComponent(slug)}`}
+                className="button is-small"
+              >
+                Open preview
+              </Link>
+            </span>
           )}
         </div>
       </form>
 
-      {confirmingDelete && (
-        <div className="admin-editor__confirm" role="group" aria-label="Delete this post?">
-          <p>
-            Delete this post? &ldquo;{savedForm.title || slug}&rdquo; will be removed for good.
-          </p>
-          {deleteError && (
-            <p className="admin-editor__error" role="alert">
-              Couldn't delete: {deleteError}
-            </p>
+      {!isNew && (
+        <div className="admin-editor__danger-zone">
+          <button
+            type="button"
+            className="button is-small admin-editor__delete"
+            onClick={() => {
+              setError(null);
+              setConfirmingDelete(true);
+            }}
+            disabled={confirmingDelete}
+          >
+            Delete post
+          </button>
+
+          {confirmingDelete && (
+            <div className="admin-editor__confirm" role="group" aria-label="Delete this post?">
+              <p>
+                Delete this post? &ldquo;{savedForm.title || slug}&rdquo; will be removed for
+                good.
+              </p>
+              <div className="admin-editor__confirm-actions">
+                <button
+                  type="button"
+                  className="button is-small admin-editor__danger"
+                  onClick={handleDelete}
+                  disabled={deleting}
+                >
+                  {deleting ? "Deleting..." : "Yes, delete"}
+                </button>
+                <button
+                  ref={cancelDeleteRef}
+                  type="button"
+                  className="button is-small"
+                  onClick={() => setConfirmingDelete(false)}
+                  disabled={deleting}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
           )}
-          <div className="admin-editor__confirm-actions">
-            <button
-              type="button"
-              className="button is-small admin-editor__danger"
-              onClick={handleDelete}
-              disabled={deleting}
-            >
-              {deleting ? "Deleting..." : "Yes, delete"}
-            </button>
-            <button
-              ref={cancelDeleteRef}
-              type="button"
-              className="button is-small"
-              onClick={() => setConfirmingDelete(false)}
-              disabled={deleting}
-            >
-              Cancel
-            </button>
-          </div>
         </div>
       )}
     </div>

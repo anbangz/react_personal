@@ -48,6 +48,14 @@
   margin: 0 0 0.5rem;
 }
 
+.admin-shell__notice {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.8rem;
+  border-left: 3px solid var(--link-color);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 .admin-status {
   color: var(--text-muted);
   font-style: italic;

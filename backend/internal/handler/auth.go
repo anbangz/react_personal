@@ -6,12 +6,14 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/anbangz/react_personal/backend/internal/auth"
 	"github.com/anbangz/react_personal/backend/internal/logger"
+	"github.com/anbangz/react_personal/backend/internal/middleware"
 )
 
 // IdentityProvider is the slice of WorkOS the auth handler uses;
@@ -32,8 +34,11 @@ type AuthHandlerConfig struct {
 	// FrontendURL is the SPA origin the callback redirects to; it is also the
 	// WorkOS sign-out return URL.
 	FrontendURL string
-	// AdminEmails may sign in; compared trimmed and case-insensitively.
-	AdminEmails []string
+	// AllowedOrigin is the only Origin accepted on POST /auth/logout (the
+	// same CSRF check AdminAuth applies to unsafe methods).
+	AllowedOrigin string
+	// Admins may sign in (verified, allowlisted email).
+	Admins auth.Allowlist
 	// SecureCookies sets Secure on the state cookie (false only for
 	// http://localhost development).
 	SecureCookies bool
@@ -52,29 +57,25 @@ const (
 
 // AuthHandler serves the WorkOS AuthKit sign-in endpoints under /auth.
 type AuthHandler struct {
-	provider    IdentityProvider
-	sessions    *auth.SessionManager
-	redirectURI string
-	frontendURL string
-	admins      map[string]struct{}
-	secure      bool
+	provider      IdentityProvider
+	sessions      *auth.SessionManager
+	redirectURI   string
+	frontendURL   string
+	allowedOrigin string
+	admins        auth.Allowlist
+	secure        bool
 }
 
 // NewAuthHandler builds the handler. Provider and Sessions are required.
 func NewAuthHandler(cfg AuthHandlerConfig) *AuthHandler {
-	admins := make(map[string]struct{}, len(cfg.AdminEmails))
-	for _, e := range cfg.AdminEmails {
-		if e = normalizeEmail(e); e != "" {
-			admins[e] = struct{}{}
-		}
-	}
 	return &AuthHandler{
-		provider:    cfg.Provider,
-		sessions:    cfg.Sessions,
-		redirectURI: cfg.RedirectURI,
-		frontendURL: strings.TrimRight(cfg.FrontendURL, "/"),
-		admins:      admins,
-		secure:      cfg.SecureCookies,
+		provider:      cfg.Provider,
+		sessions:      cfg.Sessions,
+		redirectURI:   cfg.RedirectURI,
+		frontendURL:   strings.TrimRight(cfg.FrontendURL, "/"),
+		allowedOrigin: cfg.AllowedOrigin,
+		admins:        cfg.Admins,
+		secure:        cfg.SecureCookies,
 	}
 }
 
@@ -141,7 +142,7 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.redirectFrontend(w, r, authFailedPath)
 		return
 	}
-	if !h.isAdmin(res.User) {
+	if !h.admins.Allows(res.User) {
 		// The user id (not the email) is logged; look it up in the WorkOS dashboard.
 		logger.Warn(ctx, "sign-in refused", "user_id", res.User.ID, "email_verified", res.User.EmailVerified)
 		h.redirectFrontend(w, r, forbiddenPath)
@@ -173,6 +174,11 @@ type meResponse struct {
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	claims, err := h.sessions.Authenticate(w, r)
+	if errors.Is(err, auth.ErrSessionUnavailable) {
+		logger.Warn(r.Context(), "session check unavailable", "reason", err.Error())
+		respondError(w, http.StatusServiceUnavailable, middleware.SessionUnavailableMessage)
+		return
+	}
 	if err != nil {
 		respondError(w, http.StatusUnauthorized, "not signed in")
 		return
@@ -194,21 +200,23 @@ type logoutResponse struct {
 }
 
 // Logout clears the session cookie and returns the WorkOS logout URL that ends
-// the WorkOS session ("" when the request had no valid session).
+// the WorkOS session ("" when the request had no genuine session). It needs
+// Origin == AllowedOrigin (403 otherwise) and never refreshes: the sid comes
+// from the cookie's access token even when it has expired.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if origin := r.Header.Get("Origin"); h.allowedOrigin == "" || origin != h.allowedOrigin {
+		logger.Warn(r.Context(), "logout from disallowed origin", "origin", origin)
+		respondError(w, http.StatusForbidden, "origin not allowed")
+		return
+	}
 	logoutURL := ""
-	if h.sessions.HasCookie(r) {
-		// Authenticate may refresh an expired token to learn the sid; the
-		// refreshed cookie goes to a discarding writer, never the browser.
-		claims, err := h.sessions.Authenticate(discardWriter{}, r)
-		if err == nil && claims.SID != "" {
-			u, err := h.provider.LogoutURL(claims.SID, h.frontendURL)
-			if err != nil {
-				logger.Warn(r.Context(), "build logout url", "error", err.Error())
-			} else {
-				logoutURL = u
-			}
+	if sid := h.sessions.SessionID(r); sid != "" {
+		u, err := h.provider.LogoutURL(sid, h.frontendURL)
+		if err != nil {
+			logger.Warn(r.Context(), "build logout url", "error", err.Error())
+		} else {
+			logoutURL = u
 		}
 	}
 	h.sessions.ClearCookie(w)
@@ -218,18 +226,6 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 // authDisabled answers every /auth route when WorkOS is not configured.
 func authDisabled(w http.ResponseWriter, r *http.Request) {
 	respondError(w, http.StatusServiceUnavailable, "sign-in is not configured on this server")
-}
-
-func (h *AuthHandler) isAdmin(u auth.User) bool {
-	if !u.EmailVerified {
-		return false
-	}
-	email := normalizeEmail(u.Email)
-	if email == "" {
-		return false
-	}
-	_, ok := h.admins[email]
-	return ok
 }
 
 func (h *AuthHandler) redirectFrontend(w http.ResponseWriter, r *http.Request, path string) {
@@ -285,14 +281,3 @@ func isSafeReturnTo(p string) bool {
 	}
 	return true
 }
-
-func normalizeEmail(e string) string {
-	return strings.ToLower(strings.TrimSpace(e))
-}
-
-// discardWriter is an http.ResponseWriter that drops everything.
-type discardWriter struct{}
-
-func (discardWriter) Header() http.Header         { return http.Header{} }
-func (discardWriter) Write(b []byte) (int, error) { return len(b), nil }
-func (discardWriter) WriteHeader(int)             {}

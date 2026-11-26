@@ -46,6 +46,10 @@ func TestTerraform_DefinesWorkOSSecretsEnvAndIAM(t *testing.T) {
 	} {
 		apiKeySecret := env.prefix + "BackendWorkOSAPIKey"
 		cookieSecret := env.prefix + "BackendCookieSecret"
+		adminSecret := env.prefix + "BackendAdminEmails"
+		if !strings.Contains(tfBlock(t, secrets, "aws_secretsmanager_secret", adminSecret), `"`+env.lower+`/blog-api/admin-emails"`) {
+			t.Errorf("%s: wrong name", adminSecret)
+		}
 		if !strings.Contains(tfBlock(t, secrets, "aws_secretsmanager_secret", apiKeySecret), `"`+env.lower+`/blog-api/workos-api-key"`) {
 			t.Errorf("%s: wrong name", apiKeySecret)
 		}
@@ -56,7 +60,8 @@ func TestTerraform_DefinesWorkOSSecretsEnvAndIAM(t *testing.T) {
 		fn := squash(tfBlock(t, lambda, "aws_lambda_function", env.fn))
 		for _, want := range []string{
 			"WORKOS_CLIENT_ID",
-			"ADMIN_EMAILS",
+			`ADMIN_EMAILS              = "PLACEHOLDER_SET_VIA_SECRETS"`,
+			"ADMIN_EMAILS_SECRET_ARN   = aws_secretsmanager_secret." + adminSecret + ".arn",
 			`WORKOS_REDIRECT_URI       = "https://` + env.apiHost + `${var.website_domain}/auth/callback"`,
 			`FRONTEND_URL              = "https://` + env.frontHost + `${var.website_domain}"`,
 			`WORKOS_API_KEY            = "PLACEHOLDER_SET_VIA_SECRETS"`,
@@ -70,10 +75,14 @@ func TestTerraform_DefinesWorkOSSecretsEnvAndIAM(t *testing.T) {
 		}
 
 		policy := tfBlock(t, lambda, "aws_iam_role_policy", env.policy)
-		for _, s := range []string{apiKeySecret, cookieSecret} {
+		for _, s := range []string{apiKeySecret, cookieSecret, adminSecret} {
 			if !strings.Contains(policy, "aws_secretsmanager_secret."+s+".arn") {
 				t.Errorf("%s does not grant GetSecretValue on %s", env.policy, s)
 			}
 		}
+	}
+
+	if strings.Contains(lambda, "var.admin_emails") {
+		t.Error("admin emails must come from Secrets Manager, not a Terraform variable (the repo is public)")
 	}
 }

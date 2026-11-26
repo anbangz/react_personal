@@ -45,3 +45,16 @@ resource "aws_secretsmanager_secret" "ProdBackendCookieSecret" {
   name        = "prod/blog-api/cookie-secret"
   description = "Base64 of 32 random bytes that seals the prod blog API session cookie"
 }
+
+# The admin allowlist is personal data and this repo is public, so it lives in
+# Secrets Manager rather than in Terraform variables.
+
+resource "aws_secretsmanager_secret" "DevBackendAdminEmails" {
+  name        = "dev/blog-api/admin-emails"
+  description = "Comma-separated verified emails allowed to sign in to the dev blog admin"
+}
+
+resource "aws_secretsmanager_secret" "ProdBackendAdminEmails" {
+  name        = "prod/blog-api/admin-emails"
+  description = "Comma-separated verified emails allowed to sign in to the prod blog admin"
+}

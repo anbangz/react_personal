@@ -76,8 +76,9 @@ curl -X POST http://localhost:8081/admin/posts \
 ## Admin Sign-In (WorkOS AuthKit)
 
 The `/admin` UI signs in through WorkOS AuthKit. The Go API runs the whole
-login and keeps the WorkOS tokens in a sealed, HttpOnly session cookie
-(`blog_session`); the frontend never sees a token. Without WorkOS config the API
+login and keeps the WorkOS tokens in a sealed, HttpOnly, SameSite=Lax session
+cookie (`__Host-blog_session`, or `blog_session` with `COOKIE_SECURE=false`);
+the frontend never sees a token. Without WorkOS config the API
 still starts: every `/auth/*` route returns `503 {"error": "sign-in is not
 configured on this server"}` and `/admin/*` accepts only `X-API-Key`.
 
@@ -120,7 +121,8 @@ COOKIE_SECURE=false \
 make run
 ```
 
-- `ADMIN_EMAILS` is comma-separated and case-insensitive; the WorkOS user's email must also be verified.
+- `ADMIN_EMAILS` is comma-separated and case-insensitive (ASCII only; an invalid entry turns sign-in off). The WorkOS user's email must also be verified. The allowlist is re-checked each time the session refreshes, so removing an email locks that user out within one access-token lifetime.
+- `WORKOS_ISSUER` is optional (default `https://api.workos.com/user_management/<client_id>`). Before going live, decode one real staging access token and confirm its `iss` matches.
 - `SESSION_KEY` is base64 of 32 random bytes. A fresh key on every start signs you out on restart; export a fixed one to stay signed in.
 - `COOKIE_SECURE=false` is only for `http://localhost` (browsers drop `Secure` cookies over plain HTTP). Leave it unset everywhere else.
 - `FRONTEND_URL` defaults to `ALLOWED_ORIGIN`.
@@ -132,13 +134,15 @@ Terraform defines the secrets and Lambda env vars; the values are set by hand.
 1. Put the values in Secrets Manager (plain-text secrets):
    - `dev/blog-api/workos-api-key`, `prod/blog-api/workos-api-key`: the WorkOS API key (`sk_...`) for that environment.
    - `dev/blog-api/cookie-secret`, `prod/blog-api/cookie-secret`: output of `openssl rand -base64 32` (a different value per environment; rotating it signs everyone out).
+   - `dev/blog-api/admin-emails`, `prod/blog-api/admin-emails`: comma-separated admin emails. These live in Secrets Manager, not Terraform, because the repo is public.
 
    ```bash
    aws secretsmanager put-secret-value --secret-id dev/blog-api/cookie-secret --secret-string "$(openssl rand -base64 32)"
    aws secretsmanager put-secret-value --secret-id dev/blog-api/workos-api-key --secret-string "sk_test_..."
+   aws secretsmanager put-secret-value --secret-id dev/blog-api/admin-emails --secret-string "you@example.com"
    ```
 
-2. Set the Terraform variables in `infrastructure-terraform/lambda.tf` (non-secret): `workos_client_id_dev`, `workos_client_id_prod`, and `admin_emails`. While any of them is empty, that Lambda serves with sign-in disabled.
+2. Set the Terraform variables in `infrastructure-terraform/lambda.tf` (non-secret): `workos_client_id_dev` and `workos_client_id_prod`. While a client ID is empty, or the admin-emails secret has no value, that Lambda serves with sign-in disabled. Never put admin emails in Terraform: the repo is public.
 3. The Lambdas already get `WORKOS_REDIRECT_URI` (`https://{dev-,}api.anbangz.me/auth/callback`), `FRONTEND_URL`, and the `*_SECRET_ARN` variables from Terraform, and their IAM roles can read the new secrets.
 4. The Lambda reads secrets at cold start; after setting them, redeploy or update the function config so new instances start.
 

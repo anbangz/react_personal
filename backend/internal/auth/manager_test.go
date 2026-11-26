@@ -16,22 +16,41 @@ type managerEnv struct {
 	jwks      *authtest.JWKS
 	sealer    *auth.Sealer
 	refresher *authtest.Refresher
+	users     *authtest.Users
 	m         *auth.SessionManager
+	name      string
 }
 
 func newManagerEnv(t *testing.T, cfg auth.SessionManagerConfig) *managerEnv {
 	t.Helper()
-	j := authtest.NewJWKS(t)
+	return newManagerEnvWithJWKS(t, authtest.NewJWKS(t), cfg)
+}
+
+func newManagerEnvWithJWKS(t *testing.T, j *authtest.JWKS, cfg auth.SessionManagerConfig) *managerEnv {
+	t.Helper()
 	sealer, _ := auth.NewSealer(authtest.SealingKey())
 	ref := &authtest.Refresher{}
+	users := authtest.NewUsers()
 	cfg.Sealer = sealer
 	cfg.Verifier = newVerifier(t, j)
 	cfg.Refresher = ref
+	cfg.Users = users
+	cfg.Admins = authtest.Admins(t)
 	m, err := auth.NewSessionManager(cfg)
 	if err != nil {
 		t.Fatalf("NewSessionManager: %v", err)
 	}
-	return &managerEnv{jwks: j, sealer: sealer, refresher: ref, m: m}
+	name := cfg.CookieName
+	if name == "" {
+		name = auth.DefaultCookieName(cfg.Secure)
+	}
+	return &managerEnv{jwks: j, sealer: sealer, refresher: ref, users: users, m: m, name: name}
+}
+
+func (e *managerEnv) expired(t *testing.T, o authtest.TokenOpts) string {
+	t.Helper()
+	o.Expiry = time.Now().Add(-time.Minute)
+	return e.jwks.Token(t, o)
 }
 
 func (e *managerEnv) request(t *testing.T, access, refresh string) *http.Request {
@@ -41,7 +60,7 @@ func (e *managerEnv) request(t *testing.T, access, refresh string) *http.Request
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.AddCookie(&http.Cookie{Name: e.m.CookieName(), Value: v})
+	r.AddCookie(&http.Cookie{Name: e.name, Value: v})
 	return r
 }
 
@@ -59,10 +78,14 @@ func TestNewSessionManager_RequiresDependencies(t *testing.T) {
 	j := authtest.NewJWKS(t)
 	v := newVerifier(t, j)
 	r := &authtest.Refresher{}
+	u := authtest.NewUsers()
+	a := authtest.Admins(t)
 	for name, cfg := range map[string]auth.SessionManagerConfig{
-		"no sealer":    {Verifier: v, Refresher: r},
-		"no verifier":  {Sealer: sealer, Refresher: r},
-		"no refresher": {Sealer: sealer, Verifier: v},
+		"no sealer":    {Verifier: v, Refresher: r, Users: u, Admins: a},
+		"no verifier":  {Sealer: sealer, Refresher: r, Users: u, Admins: a},
+		"no refresher": {Sealer: sealer, Verifier: v, Users: u, Admins: a},
+		"no users":     {Sealer: sealer, Verifier: v, Refresher: r, Admins: a},
+		"no admins":    {Sealer: sealer, Verifier: v, Refresher: r, Users: u},
 	} {
 		if _, err := auth.NewSessionManager(cfg); err == nil {
 			t.Fatalf("%s: expected error", name)
@@ -72,15 +95,12 @@ func TestNewSessionManager_RequiresDependencies(t *testing.T) {
 
 func TestSessionManager_SetAndClearCookieAttributes(t *testing.T) {
 	e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
-	if e.m.CookieName() != auth.DefaultCookieName {
-		t.Fatalf("default cookie name = %q", e.m.CookieName())
-	}
 	rec := httptest.NewRecorder()
 	if err := e.m.SetCookie(rec, auth.Session{AccessToken: "a", RefreshToken: "r"}); err != nil {
 		t.Fatal(err)
 	}
 	c := onlyCookie(t, rec)
-	if c.Name != auth.DefaultCookieName || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode ||
+	if c.Name != "__Host-blog_session" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode ||
 		c.Path != "/" || c.Domain != "" || c.MaxAge != int((30*24*time.Hour).Seconds()) {
 		t.Fatalf("set cookie attributes: %+v", c)
 	}
@@ -91,9 +111,24 @@ func TestSessionManager_SetAndClearCookieAttributes(t *testing.T) {
 	rec = httptest.NewRecorder()
 	e.m.ClearCookie(rec)
 	c = onlyCookie(t, rec)
-	if c.Name != auth.DefaultCookieName || c.Value != "" || c.MaxAge >= 0 || !c.HttpOnly || !c.Secure ||
-		c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+	if c.Name != "__Host-blog_session" || c.Value != "" || c.MaxAge >= 0 || !c.HttpOnly || !c.Secure ||
+		c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
 		t.Fatalf("clear cookie attributes: %+v", c)
+	}
+}
+
+func TestSessionManager_InsecureDefaultCookieNameHasNoHostPrefix(t *testing.T) {
+	e := newManagerEnv(t, auth.SessionManagerConfig{Secure: false})
+	rec := httptest.NewRecorder()
+	if err := e.m.SetCookie(rec, auth.Session{AccessToken: "a", RefreshToken: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	// Browsers reject __Host- cookies without Secure, so local http keeps the plain name.
+	if c := onlyCookie(t, rec); c.Name != "blog_session" || c.Secure {
+		t.Fatalf("cookie: %+v", c)
+	}
+	if auth.DefaultCookieName(true) != "__Host-blog_session" || auth.DefaultCookieName(false) != "blog_session" {
+		t.Fatal("DefaultCookieName mismatch")
 	}
 }
 
@@ -119,8 +154,8 @@ func TestSessionManager_AuthenticateValidSession(t *testing.T) {
 	if err != nil || c.Sub != "user_V" || c.SID != "sid_V" {
 		t.Fatalf("Authenticate = %+v, %v", c, err)
 	}
-	if len(rec.Result().Cookies()) != 0 || e.refresher.CallCount() != 0 {
-		t.Fatal("valid session must not refresh or re-set the cookie")
+	if len(rec.Result().Cookies()) != 0 || e.refresher.CallCount() != 0 || e.users.CallCount() != 0 {
+		t.Fatal("valid session must not refresh, look up the user, or re-set the cookie")
 	}
 	if !e.m.HasCookie(r) {
 		t.Fatal("HasCookie should be true")
@@ -129,6 +164,7 @@ func TestSessionManager_AuthenticateValidSession(t *testing.T) {
 
 func TestSessionManager_AuthenticateRefreshesExpiredSession(t *testing.T) {
 	e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+	e.users.Users["user_V"] = auth.User{ID: "user_V", Email: "Admin@Example.com", EmailVerified: true}
 	e.refresher.Next = auth.Session{AccessToken: e.jwks.Token(t, authtest.TokenOpts{Sub: "user_V", SID: "sid_2"}), RefreshToken: "r2"}
 	r := e.request(t, e.jwks.Token(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Minute)}), "r1")
 	rec := httptest.NewRecorder()
@@ -141,6 +177,147 @@ func TestSessionManager_AuthenticateRefreshesExpiredSession(t *testing.T) {
 	s, err := e.sealer.Open(onlyCookie(t, rec).Value)
 	if err != nil || s.RefreshToken != "r2" {
 		t.Fatalf("re-set cookie: %+v %v", s, err)
+	}
+	if len(e.users.Calls) != 1 || e.users.Calls[0] != "user_V" {
+		t.Fatalf("refresh must re-check the admin by the new token's sub, got lookups %v", e.users.Calls)
+	}
+}
+
+func TestSessionManager_RefreshRechecksAdminAllowlist(t *testing.T) {
+	cases := map[string]func(u *authtest.Users){
+		"no longer allowlisted": func(u *authtest.Users) {
+			u.Users["user_01TEST"] = auth.User{ID: "user_01TEST", Email: "former@example.com", EmailVerified: true}
+		},
+		"email no longer verified": func(u *authtest.Users) {
+			u.Users["user_01TEST"] = auth.User{ID: "user_01TEST", Email: authtest.AdminEmail, EmailVerified: false}
+		},
+		"email with unicode space": func(u *authtest.Users) {
+			u.Users["user_01TEST"] = auth.User{ID: "user_01TEST", Email: authtest.AdminEmail + "\u00a0", EmailVerified: true}
+		},
+		"user deleted in WorkOS": func(u *authtest.Users) { delete(u.Users, "user_01TEST") },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+			mutate(e.users)
+			e.refresher.Next = auth.Session{AccessToken: e.jwks.Token(t, authtest.TokenOpts{}), RefreshToken: "r2"}
+			rec := httptest.NewRecorder()
+
+			_, err := e.m.Authenticate(rec, e.request(t, e.expired(t, authtest.TokenOpts{}), "r1"))
+
+			if !errors.Is(err, auth.ErrInvalidSession) || errors.Is(err, auth.ErrSessionUnavailable) {
+				t.Fatalf("expected ErrInvalidSession, got %v", err)
+			}
+			if c := onlyCookie(t, rec); c.Name != e.name || c.Value != "" || c.MaxAge >= 0 {
+				t.Fatalf("a non-admin session must be cleared, got %+v", c)
+			}
+		})
+	}
+}
+
+func TestSessionManager_TransientFailuresAreUnavailable(t *testing.T) {
+	t.Run("refresh fails transiently", func(t *testing.T) {
+		e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+		e.refresher.Err = authtest.ErrProviderDown
+		rec := httptest.NewRecorder()
+
+		_, err := e.m.Authenticate(rec, e.request(t, e.expired(t, authtest.TokenOpts{}), "r1"))
+
+		assertUnavailable(t, err)
+		if len(rec.Result().Cookies()) != 0 {
+			t.Fatal("a transient refresh failure must not touch the cookie")
+		}
+	})
+	t.Run("JWKS down verifying the cookie", func(t *testing.T) {
+		j := authtest.NewJWKS(t)
+		j.SetDown(true)
+		e := newManagerEnvWithJWKS(t, j, auth.SessionManagerConfig{Secure: true})
+		rec := httptest.NewRecorder()
+
+		_, err := e.m.Authenticate(rec, e.request(t, e.jwks.Token(t, authtest.TokenOpts{}), "r1"))
+
+		assertUnavailable(t, err)
+		if len(rec.Result().Cookies()) != 0 || e.refresher.CallCount() != 0 {
+			t.Fatal("a JWKS outage must not refresh or touch the cookie")
+		}
+	})
+
+	// After WorkOS rotated the refresh token, a transient failure keeps the
+	// new refresh token (with the old, expired access token) so the next
+	// request refreshes again and re-runs every check.
+	keepsRotatedRefreshToken := func(t *testing.T, e *managerEnv, rec *httptest.ResponseRecorder, oldAccess string) {
+		t.Helper()
+		c := onlyCookie(t, rec)
+		s, err := e.sealer.Open(c.Value)
+		if err != nil || s.AccessToken != oldAccess || s.RefreshToken != "r2" {
+			t.Fatalf("expected {old access, new refresh} in the cookie, got %+v (%v)", s, err)
+		}
+	}
+	t.Run("user lookup fails transiently after refresh", func(t *testing.T) {
+		e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+		e.users.Err = authtest.ErrProviderDown
+		e.refresher.Next = auth.Session{AccessToken: e.jwks.Token(t, authtest.TokenOpts{}), RefreshToken: "r2"}
+		old := e.expired(t, authtest.TokenOpts{})
+		rec := httptest.NewRecorder()
+
+		_, err := e.m.Authenticate(rec, e.request(t, old, "r1"))
+
+		assertUnavailable(t, err)
+		keepsRotatedRefreshToken(t, e, rec, old)
+	})
+	t.Run("JWKS down verifying the refreshed token", func(t *testing.T) {
+		e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+		old := e.expired(t, authtest.TokenOpts{})
+		// The old token's key is cached; the refreshed token uses a new key
+		// that cannot be fetched while the JWKS is down.
+		e.jwks.SetDown(true)
+		e.refresher.Next = auth.Session{
+			AccessToken:  e.jwks.Token(t, authtest.TokenOpts{Key: authtest.NewRSAKey(t), KeyID: "key-2"}),
+			RefreshToken: "r2",
+		}
+		rec := httptest.NewRecorder()
+
+		_, err := e.m.Authenticate(rec, e.request(t, old, "r1"))
+
+		assertUnavailable(t, err)
+		if e.users.CallCount() != 0 {
+			t.Fatal("the user must not be looked up before the refreshed token verifies")
+		}
+		keepsRotatedRefreshToken(t, e, rec, old)
+	})
+}
+
+func assertUnavailable(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, auth.ErrSessionUnavailable) {
+		t.Fatalf("expected ErrSessionUnavailable, got %v", err)
+	}
+	if errors.Is(err, auth.ErrInvalidSession) || errors.Is(err, auth.ErrNoSession) {
+		t.Fatalf("a transient failure must not look like a sign-out: %v", err)
+	}
+}
+
+func TestSessionManager_SessionIDNeverRefreshes(t *testing.T) {
+	e := newManagerEnv(t, auth.SessionManagerConfig{Secure: true})
+	e.refresher.Next = auth.Session{AccessToken: e.jwks.Token(t, authtest.TokenOpts{SID: "sid_NEW"}), RefreshToken: "r2"}
+	other := authtest.NewRSAKey(t)
+	cases := map[string]struct {
+		req  *http.Request
+		want string
+	}{
+		"valid":     {e.request(t, e.jwks.Token(t, authtest.TokenOpts{SID: "sid_A"}), "r1"), "sid_A"},
+		"expired":   {e.request(t, e.expired(t, authtest.TokenOpts{SID: "sid_OLD"}), "r1"), "sid_OLD"},
+		"no cookie": {httptest.NewRequest(http.MethodPost, "/auth/logout", nil), ""},
+		"forged":    {e.request(t, e.jwks.Token(t, authtest.TokenOpts{SID: "sid_X", Key: other}), "r1"), ""},
+		"foreign":   {e.request(t, e.expired(t, authtest.TokenOpts{SID: "sid_Y", Issuer: "https://evil.test"}), "r1"), ""},
+	}
+	for name, tc := range cases {
+		if got := e.m.SessionID(tc.req); got != tc.want {
+			t.Errorf("%s: SessionID = %q, want %q", name, got, tc.want)
+		}
+	}
+	if e.refresher.CallCount() != 0 {
+		t.Fatalf("SessionID must never refresh, got %d calls", e.refresher.CallCount())
 	}
 }
 
@@ -158,19 +335,19 @@ func TestSessionManager_AuthenticateFailures(t *testing.T) {
 		}, auth.ErrNoSession},
 		{"empty cookie", func(e *managerEnv) *http.Request {
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
-			r.AddCookie(&http.Cookie{Name: auth.DefaultCookieName, Value: ""})
+			r.AddCookie(&http.Cookie{Name: e.name, Value: ""})
 			return r
 		}, auth.ErrNoSession},
 		{"undecryptable", func(e *managerEnv) *http.Request {
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
-			r.AddCookie(&http.Cookie{Name: auth.DefaultCookieName, Value: "garbage"})
+			r.AddCookie(&http.Cookie{Name: e.name, Value: "garbage"})
 			return r
 		}, auth.ErrInvalidSession},
 		{"invalid token", func(e *managerEnv) *http.Request {
 			return e.request(t, e.jwks.Token(t, authtest.TokenOpts{ClientID: "nope"}), "r1")
 		}, auth.ErrInvalidSession},
-		{"refresh error", func(e *managerEnv) *http.Request {
-			e.refresher.Err = errors.New("workos down")
+		{"refresh rejected", func(e *managerEnv) *http.Request {
+			e.refresher.Err = authtest.ErrRefreshFailed
 			return e.request(t, expired(e), "r1")
 		}, auth.ErrInvalidSession},
 		{"refresh returns expired token", func(e *managerEnv) *http.Request {

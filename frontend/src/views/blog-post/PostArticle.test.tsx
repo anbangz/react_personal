@@ -60,3 +60,22 @@ describe("PostArticle", () => {
     expect(dialog.querySelector("img")).toHaveAttribute("src", "https://example.com/2.jpg");
   });
 });
+
+describe("PostArticle inside a form", () => {
+  it("opening a gallery photo never submits the surrounding form (admin live preview)", async () => {
+    const onSubmit = jest.fn((e: React.FormEvent) => e.preventDefault());
+    render(
+      <form onSubmit={onSubmit}>
+        <PostArticle
+          post={createMockPost({
+            photos: [createMockPhoto({ src: "https://example.com/1.jpg", caption: "Beach" })],
+          })}
+        />
+      </form>
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "View photo: Beach" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});

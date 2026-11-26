@@ -66,11 +66,25 @@ async function errorMessage(response: Response): Promise<string> {
   return `API error: ${response.status}`;
 }
 
+/** Status of an AdminApiError for a request that never reached the server. */
+const NETWORK_ERROR_STATUS = 0;
+
+const NETWORK_ERROR_MESSAGE = "Can't reach the server. Check your connection and try again.";
+
+/** fetch with cookies; a network failure (fetch's TypeError) becomes a plain-words error. */
+async function credentialedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(`${API_BASE}${path}`, { ...init, credentials: "include" });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new AdminApiError(NETWORK_ERROR_STATUS, NETWORK_ERROR_MESSAGE);
+    }
+    throw err;
+  }
+}
+
 async function adminRequest(path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-  });
+  const response = await credentialedFetch(path, init);
   if (!response.ok) {
     if (response.status === 401) {
       unauthorizedListeners.forEach((listener) => listener());
@@ -97,9 +111,13 @@ function postPath(slug: string): string {
   return `/admin/posts/${encodeURIComponent(slug)}`;
 }
 
-/** The signed-in admin, or null when there is no valid session. */
+/**
+ * The signed-in admin, or null when there is no valid session. Any other failure
+ * (e.g. 503 while the sign-in service is unavailable) throws, so callers never
+ * mistake it for being signed out.
+ */
 export async function getMe(): Promise<AdminUser | null> {
-  const response = await fetch(`${API_BASE}/auth/me`, { credentials: "include" });
+  const response = await credentialedFetch("/auth/me");
   if (response.status === 401) {
     return null;
   }

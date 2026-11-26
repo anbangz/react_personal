@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -138,6 +139,40 @@ func TestWorkOSClient_ErrorsPropagate(t *testing.T) {
 	}
 	if _, err := c.GetUser(context.Background(), "user_1"); err == nil {
 		t.Fatal("expected get user error")
+	}
+}
+
+func TestWorkOSClient_ClassifiesRejectionsAndTransientFailures(t *testing.T) {
+	calls := map[string]func(c *auth.WorkOSClient) error{
+		"refresh": func(c *auth.WorkOSClient) error {
+			_, err := c.Refresh(context.Background(), "refresh-1")
+			return err
+		},
+		"get user": func(c *auth.WorkOSClient) error {
+			_, err := c.GetUser(context.Background(), "user_1")
+			return err
+		},
+	}
+	for name, call := range calls {
+		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity} {
+			f := newFakeWorkOSAPI(t)
+			f.status = status
+			if err := call(newWorkOSClient(t, f.srv.URL)); !errors.Is(err, auth.ErrProviderRejected) {
+				t.Errorf("%s, HTTP %d: expected ErrProviderRejected, got %v", name, status, err)
+			}
+		}
+		for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+			f := newFakeWorkOSAPI(t)
+			f.status = status
+			if err := call(newWorkOSClient(t, f.srv.URL)); err == nil || errors.Is(err, auth.ErrProviderRejected) {
+				t.Errorf("%s, HTTP %d: expected a transient (not rejected) error, got %v", name, status, err)
+			}
+		}
+		down := newFakeWorkOSAPI(t)
+		down.srv.Close()
+		if err := call(newWorkOSClient(t, down.srv.URL)); err == nil || errors.Is(err, auth.ErrProviderRejected) {
+			t.Errorf("%s, network error: expected a transient (not rejected) error, got %v", name, err)
+		}
 	}
 }
 

@@ -35,15 +35,71 @@ func TestJWKSVerifier_AcceptsValidTokenAndReturnsClaims(t *testing.T) {
 	}
 }
 
-func TestJWKSVerifier_ExpiredTokenIsErrTokenExpired(t *testing.T) {
+func TestJWKSVerifier_ExpiredTokenIsErrTokenExpiredWithClaims(t *testing.T) {
 	j := authtest.NewJWKS(t)
-	tok := j.Token(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Second)})
+	tok := j.Token(t, authtest.TokenOpts{Sub: "user_E", SID: "session_E", Expiry: time.Now().Add(-time.Second)})
 
-	_, err := newVerifier(t, j).Verify(context.Background(), tok)
+	c, err := newVerifier(t, j).Verify(context.Background(), tok)
 
 	if !errors.Is(err, auth.ErrTokenExpired) {
 		t.Fatalf("expected ErrTokenExpired, got %v", err)
 	}
+	if c.Sub != "user_E" || c.SID != "session_E" {
+		t.Fatalf("an expired but genuine token must still return its claims, got %+v", c)
+	}
+}
+
+func TestJWKSVerifier_AcceptsTokenWithoutClientIDClaim(t *testing.T) {
+	j := authtest.NewJWKS(t)
+	tok := j.Token(t, authtest.TokenOpts{Sub: "user_N", NoClientID: true})
+
+	c, err := newVerifier(t, j).Verify(context.Background(), tok)
+
+	if err != nil || c.Sub != "user_N" {
+		t.Fatalf("a token without client_id must be accepted (the JWKS is per client), got %+v, %v", c, err)
+	}
+}
+
+func TestJWKSVerifier_JWKSOutageIsUnavailableNotInvalid(t *testing.T) {
+	t.Run("down from the start", func(t *testing.T) {
+		j := authtest.NewJWKS(t)
+		j.SetDown(true)
+		v := newVerifier(t, j)
+
+		_, err := v.Verify(context.Background(), j.Token(t, authtest.TokenOpts{}))
+
+		if !errors.Is(err, auth.ErrJWKSUnavailable) {
+			t.Fatalf("expected ErrJWKSUnavailable, got %v", err)
+		}
+		if errors.Is(err, auth.ErrInvalidToken) || errors.Is(err, auth.ErrTokenExpired) {
+			t.Fatalf("an outage must not look like a bad or expired token: %v", err)
+		}
+	})
+	t.Run("down after keys were cached", func(t *testing.T) {
+		j := authtest.NewJWKS(t)
+		v := newVerifier(t, j)
+		j.SetDown(true)
+
+		if _, err := v.Verify(context.Background(), j.Token(t, authtest.TokenOpts{})); err != nil {
+			t.Fatalf("a cached key must still verify: %v", err)
+		}
+		other := authtest.NewRSAKey(t)
+		_, err := v.Verify(context.Background(), j.Token(t, authtest.TokenOpts{Key: other, KeyID: "key-2"}))
+		if !errors.Is(err, auth.ErrJWKSUnavailable) {
+			t.Fatalf("an unknown kid while the JWKS is down must be ErrJWKSUnavailable, got %v", err)
+		}
+	})
+	t.Run("unknown kid while reachable is invalid", func(t *testing.T) {
+		j := authtest.NewJWKS(t)
+		v := newVerifier(t, j)
+		other := authtest.NewRSAKey(t)
+
+		_, err := v.Verify(context.Background(), j.Token(t, authtest.TokenOpts{Key: other, KeyID: "key-2"}))
+
+		if !errors.Is(err, auth.ErrInvalidToken) || errors.Is(err, auth.ErrJWKSUnavailable) {
+			t.Fatalf("expected ErrInvalidToken only, got %v", err)
+		}
+	})
 }
 
 func TestJWKSVerifier_RejectsInvalidTokensAsNotExpired(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
@@ -16,6 +18,10 @@ var (
 	ErrTokenExpired = errors.New("access token expired")
 	// ErrInvalidToken means the access token must not be trusted or refreshed.
 	ErrInvalidToken = errors.New("invalid access token")
+	// ErrJWKSUnavailable means the token's signing key could not be found
+	// while the JWKS endpoint is unreachable: a transient outage, not a bad
+	// token.
+	ErrJWKSUnavailable = errors.New("signing keys unavailable")
 )
 
 // Claims are the access-token claims the API relies on.
@@ -24,7 +30,8 @@ type Claims struct {
 	Expiry   time.Time
 }
 
-// TokenVerifier verifies a WorkOS access token.
+// TokenVerifier verifies a WorkOS access token. With ErrTokenExpired it
+// also returns the (genuinely signed) token's claims.
 type TokenVerifier interface {
 	Verify(ctx context.Context, accessToken string) (Claims, error)
 }
@@ -60,7 +67,22 @@ type JWKSVerifier struct {
 	clientID string
 	issuer   string
 	keys     keyfunc.Keyfunc
+	fetches  *fetchTracker
 	parser   *jwt.Parser
+}
+
+// fetchTracker records whether the most recent JWKS fetch failed, so a key
+// lookup failure can be told apart: an unknown key while the JWKS is
+// reachable is a bad token, while the JWKS is down it is an outage.
+type fetchTracker struct {
+	next   http.RoundTripper
+	failed atomic.Bool
+}
+
+func (f *fetchTracker) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := f.next.RoundTrip(r)
+	f.failed.Store(err != nil || res.StatusCode != http.StatusOK)
+	return res, err
 }
 
 // NewJWKSVerifier builds a verifier. Empty issuer or jwksURL fall back to the
@@ -76,7 +98,9 @@ func NewJWKSVerifier(clientID, issuer, jwksURL string) (*JWKSVerifier, error) {
 	if jwksURL == "" {
 		jwksURL = DefaultJWKSURL(clientID)
 	}
+	fetches := &fetchTracker{next: http.DefaultTransport}
 	keys, err := keyfunc.NewDefaultOverrideCtx(context.Background(), []string{jwksURL}, keyfunc.Override{
+		Client:           &http.Client{Transport: fetches},
 		HTTPTimeout:      5 * time.Second,
 		RateLimitWaitMax: 5 * time.Second,
 	})
@@ -87,6 +111,7 @@ func NewJWKSVerifier(clientID, issuer, jwksURL string) (*JWKSVerifier, error) {
 		clientID: clientID,
 		issuer:   issuer,
 		keys:     keys,
+		fetches:  fetches,
 		parser: jwt.NewParser(
 			jwt.WithValidMethods(rsaFamily),
 			jwt.WithIssuer(issuer),
@@ -96,38 +121,45 @@ func NewJWKSVerifier(clientID, issuer, jwksURL string) (*JWKSVerifier, error) {
 }
 
 // Verify checks signature, issuer, expiry, client_id, and subject. The jwt
-// library checks the signature before the claims, so ErrTokenExpired is only
-// returned for genuinely signed tokens.
+// library checks the signature before the claims, so ErrTokenExpired (which
+// comes with the token's claims) is only returned for genuinely signed tokens.
 func (v *JWKSVerifier) Verify(ctx context.Context, accessToken string) (Claims, error) {
 	var c workosClaims
 	_, err := v.parser.ParseWithClaims(accessToken, &c, v.keys.KeyfuncCtx(ctx))
 	if err != nil {
+		if errors.Is(err, jwt.ErrTokenUnverifiable) && v.fetches.failed.Load() {
+			return Claims{}, fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+		}
 		// Claim errors are joined, so "expired" may come with others; only a
 		// token whose sole problem is expiry may be refreshed.
 		if errors.Is(err, jwt.ErrTokenExpired) &&
-			!errors.Is(err, jwt.ErrTokenSignatureInvalid) &&
 			!errors.Is(err, jwt.ErrTokenNotValidYet) &&
 			!errors.Is(err, jwt.ErrTokenUsedBeforeIssued) {
 			if verr := v.checkClaims(c); verr != nil {
 				return Claims{}, verr
 			}
-			return Claims{}, ErrTokenExpired
+			return claimsOf(c), ErrTokenExpired
 		}
 		return Claims{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 	if err := v.checkClaims(c); err != nil {
 		return Claims{}, err
 	}
-	return Claims{Sub: c.Subject, SID: c.SID, Expiry: c.ExpiresAt.Time}, nil
+	return claimsOf(c), nil
+}
+
+func claimsOf(c workosClaims) Claims {
+	return Claims{Sub: c.Subject, SID: c.SID, Expiry: c.ExpiresAt.Time}
 }
 
 // checkClaims validates issuer, client_id, and subject. It also runs on
 // expired tokens so a token from another issuer or client is never refreshed.
+// client_id is checked only when present: the JWKS is per client already.
 func (v *JWKSVerifier) checkClaims(c workosClaims) error {
 	if c.Issuer != v.issuer {
 		return fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
 	}
-	if c.ClientID != v.clientID {
+	if c.ClientID != "" && c.ClientID != v.clientID {
 		return fmt.Errorf("%w: client_id mismatch", ErrInvalidToken)
 	}
 	if c.Subject == "" {

@@ -264,3 +264,50 @@ describe("uploadPhoto", () => {
     expect((err as AdminApiError).status).toBe(413);
   });
 });
+
+describe("network failures", () => {
+  const offline = "Can't reach the server. Check your connection and try again.";
+
+  it("admin calls report an unreachable server in plain words", async () => {
+    server.use(http.get("*/admin/posts", () => HttpResponse.error()));
+
+    const err = await listAllPosts().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AdminApiError);
+    expect((err as AdminApiError).message).toBe(offline);
+  });
+
+  it("getMe reports an unreachable server in plain words", async () => {
+    server.use(http.get("*/auth/me", () => HttpResponse.error()));
+
+    await expect(getMe()).rejects.toThrow(offline);
+  });
+});
+
+describe("503 sign-in service unavailable", () => {
+  it("getMe throws (never resolves to signed out) with the server's message", async () => {
+    server.use(
+      http.get("*/auth/me", () =>
+        HttpResponse.json({ error: "sign-in is temporarily unavailable" }, { status: 503 })
+      )
+    );
+
+    const err = await getMe().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AdminApiError);
+    expect((err as AdminApiError).status).toBe(503);
+    expect((err as AdminApiError).message).toBe("sign-in is temporarily unavailable");
+  });
+
+  it("admin calls do not notify unauthorized listeners on 503", async () => {
+    server.use(
+      http.get("*/admin/posts", () =>
+        HttpResponse.json({ error: "sign-in is temporarily unavailable" }, { status: 503 })
+      )
+    );
+    const listener = jest.fn();
+    const unsubscribe = subscribeUnauthorized(listener);
+
+    await expect(listAllPosts()).rejects.toThrow("sign-in is temporarily unavailable");
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});

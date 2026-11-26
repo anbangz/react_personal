@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +28,9 @@ func newAuthFixture(t *testing.T) *authFixture {
 		t.Fatal(err)
 	}
 	ref := &authtest.Refresher{}
-	sm, err := auth.NewSessionManager(auth.SessionManagerConfig{Sealer: sealer, Verifier: v, Refresher: ref, Secure: true})
+	sm, err := auth.NewSessionManager(auth.SessionManagerConfig{
+		Sealer: sealer, Verifier: v, Refresher: ref, Users: authtest.NewUsers(), Admins: authtest.Admins(t), Secure: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +50,41 @@ func (f *authFixture) cookie(t *testing.T, opts authtest.TokenOpts) *http.Cookie
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &http.Cookie{Name: auth.DefaultCookieName, Value: v}
+	return &http.Cookie{Name: auth.DefaultCookieName(true), Value: v}
+}
+
+func TestAdminAuth_SessionUnavailableIs503(t *testing.T) {
+	f := newAuthFixture(t)
+	f.refresher.Err = authtest.ErrProviderDown
+	req := httptest.NewRequest(http.MethodGet, "/admin/posts", nil)
+	req.AddCookie(f.cookie(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Minute)}))
+	rec := httptest.NewRecorder()
+
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a transient WorkOS failure must be 503, not a sign-out; got %d", rec.Code)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"sign-in service temporarily unavailable"}` {
+		t.Fatalf("unexpected body %s", got)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatal("the cookie must be left alone")
+	}
+}
+
+func TestAdminAuth_RejectedRefreshIs401(t *testing.T) {
+	f := newAuthFixture(t)
+	f.refresher.Err = authtest.ErrRefreshFailed
+	req := httptest.NewRequest(http.MethodGet, "/admin/posts", nil)
+	req.AddCookie(f.cookie(t, authtest.TokenOpts{Expiry: time.Now().Add(-time.Minute)}))
+	rec := httptest.NewRecorder()
+
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
 }
 
 func TestAdminAuth_CookieSessionPutsClaimsInContext(t *testing.T) {

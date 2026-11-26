@@ -1,6 +1,7 @@
 ################################################################################
-# WorkOS sign-in settings (not secret). An empty client ID or admin list keeps
-# cookie sign-in disabled; the API key keeps working either way.
+# WorkOS sign-in settings (not secret). An empty client ID keeps cookie sign-in
+# disabled; the API key keeps working either way. The admin allowlist is a
+# Secrets Manager secret (see mongodb-secrets.tf).
 ################################################################################
 
 variable "workos_client_id_dev" {
@@ -15,11 +16,6 @@ variable "workos_client_id_prod" {
   default     = ""
 }
 
-variable "admin_emails" {
-  type        = string
-  description = "Comma-separated verified emails allowed to sign in to /admin"
-  default     = ""
-}
 
 ################################################################################
 # Lambda IAM Roles
@@ -63,6 +59,7 @@ resource "aws_iam_role_policy" "DevBackendAPILambdaPolicy" {
           aws_secretsmanager_secret.DevBackendMongoDBURI.arn,
           aws_secretsmanager_secret.DevBackendAPIKey.arn,
           aws_secretsmanager_secret.DevBackendWorkOSAPIKey.arn,
+          aws_secretsmanager_secret.DevBackendAdminEmails.arn,
           aws_secretsmanager_secret.DevBackendCookieSecret.arn,
         ]
       },
@@ -119,6 +116,7 @@ resource "aws_iam_role_policy" "BackendAPILambdaPolicy" {
           aws_secretsmanager_secret.ProdBackendMongoDBURI.arn,
           aws_secretsmanager_secret.ProdBackendAPIKey.arn,
           aws_secretsmanager_secret.ProdBackendWorkOSAPIKey.arn,
+          aws_secretsmanager_secret.ProdBackendAdminEmails.arn,
           aws_secretsmanager_secret.ProdBackendCookieSecret.arn,
         ]
       },
@@ -166,7 +164,8 @@ resource "aws_lambda_function" "DevBackendAPIHandler" {
       FRONTEND_URL              = "https://dev.${var.website_domain}"
       WORKOS_CLIENT_ID          = var.workos_client_id_dev
       WORKOS_REDIRECT_URI       = "https://dev-api.${var.website_domain}/auth/callback"
-      ADMIN_EMAILS              = var.admin_emails
+      ADMIN_EMAILS              = "PLACEHOLDER_SET_VIA_SECRETS"
+      ADMIN_EMAILS_SECRET_ARN   = aws_secretsmanager_secret.DevBackendAdminEmails.arn
       WORKOS_API_KEY            = "PLACEHOLDER_SET_VIA_SECRETS"
       WORKOS_API_KEY_SECRET_ARN = aws_secretsmanager_secret.DevBackendWorkOSAPIKey.arn
       SESSION_KEY               = "PLACEHOLDER_SET_VIA_SECRETS"
@@ -204,7 +203,8 @@ resource "aws_lambda_function" "BackendAPIHandler" {
       FRONTEND_URL              = "https://${var.website_domain}"
       WORKOS_CLIENT_ID          = var.workos_client_id_prod
       WORKOS_REDIRECT_URI       = "https://api.${var.website_domain}/auth/callback"
-      ADMIN_EMAILS              = var.admin_emails
+      ADMIN_EMAILS              = "PLACEHOLDER_SET_VIA_SECRETS"
+      ADMIN_EMAILS_SECRET_ARN   = aws_secretsmanager_secret.ProdBackendAdminEmails.arn
       WORKOS_API_KEY            = "PLACEHOLDER_SET_VIA_SECRETS"
       WORKOS_API_KEY_SECRET_ARN = aws_secretsmanager_secret.ProdBackendWorkOSAPIKey.arn
       SESSION_KEY               = "PLACEHOLDER_SET_VIA_SECRETS"

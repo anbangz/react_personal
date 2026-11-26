@@ -11,14 +11,12 @@ const AUTH_ERRORS: Record<string, string> = {
 };
 
 export interface AdminSignInProps {
-  /** Set when the session check itself failed (e.g. the API is unreachable). */
-  sessionError?: string;
-  onRetry?: () => void;
+  /** True when an admin call got a 401 mid-session (not a first visit). */
+  sessionExpired?: boolean;
 }
 
 export const AdminSignIn: React.FunctionComponent<AdminSignInProps> = ({
-  sessionError,
-  onRetry,
+  sessionExpired = false,
 }) => {
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
@@ -40,21 +38,20 @@ export const AdminSignIn: React.FunctionComponent<AdminSignInProps> = ({
               {authError}
             </p>
           )}
-          {sessionError && (
-            <div className="admin-shell__error" role="alert">
-              <p>Couldn't check your session: {sessionError}</p>
-              {onRetry && (
-                <button className="button is-small" type="button" onClick={onRetry}>
-                  Retry
-                </button>
-              )}
-            </div>
+          {sessionExpired && (
+            <p className="admin-shell__notice" role="status">
+              Your session expired. Sign in again — your unsaved changes are kept.
+            </p>
           )}
           <p className="admin-sign-in__text">
             Sign in to write and manage blog posts.
           </p>
-          <button className="button admin-sign-in__button" type="button" onClick={handleSignIn}>
-            Sign in
+          <button
+            className="button is-primary admin-sign-in__button"
+            type="button"
+            onClick={handleSignIn}
+          >
+            {errorCode === "forbidden" ? "Sign in with a different account" : "Sign in"}
           </button>
         </div>
       </div>

@@ -10,6 +10,8 @@ export interface PhotoManagerProps {
   onChange: (update: PhotosUpdate) => void;
   onInsert: (photo: Photo) => void;
   onUploadingChange?: (uploading: boolean) => void;
+  /** Upload errors go to the editor's single error region; null when an upload starts. */
+  onError: (message: string | null) => void;
 }
 
 function move(photos: Photo[], from: number, to: number): Photo[] {
@@ -25,10 +27,11 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
   onChange,
   onInsert,
   onUploadingChange,
+  onError,
 }) => {
   const [progress, setProgress] = React.useState<{ done: number; total: number } | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
   const inputId = React.useId();
+  const insertHintId = React.useId();
 
   const handleFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
@@ -37,7 +40,7 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
     input.value = "";
     if (files.length === 0) return;
 
-    setError(null);
+    onError(null);
     onUploadingChange?.(true);
     const failures: string[] = [];
     for (let i = 0; i < files.length; i++) {
@@ -56,7 +59,7 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
     setProgress(null);
     onUploadingChange?.(false);
     if (failures.length > 0) {
-      setError(failures.join(" "));
+      onError(failures.join(" "));
     }
   };
 
@@ -113,6 +116,7 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
                       type="button"
                       className="button is-small"
                       aria-label={`Insert photo ${n} into content`}
+                      aria-describedby={insertHintId}
                       onClick={() => onInsert(photo)}
                     >
                       Insert
@@ -134,6 +138,12 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
           })}
         </ol>
       )}
+      {photos.length > 0 && (
+        <p id={insertHintId} className="admin-editor__hint">
+          Gallery photos already appear at the top of the post. Insert only to also show a
+          photo inside the text.
+        </p>
+      )}
 
       <input
         id={inputId}
@@ -154,11 +164,6 @@ export const PhotoManager: React.FunctionComponent<PhotoManagerProps> = ({
       {progress && (
         <p className="admin-editor__muted" role="status">
           Uploading photo {progress.done + 1} of {progress.total}...
-        </p>
-      )}
-      {error && (
-        <p className="admin-editor__error" role="alert">
-          {error}
         </p>
       )}
     </fieldset>
