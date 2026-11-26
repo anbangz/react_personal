@@ -59,6 +59,24 @@ func (h *PostHandler) GetBySlug(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, post)
 }
 
+// GetAdminBySlug handles GET /admin/posts/{slug}: like GetBySlug, but drafts
+// are included.
+func (h *PostHandler) GetAdminBySlug(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "slug")
+	post, err := h.svc.GetBySlug(r.Context(), slug, false)
+	if err != nil {
+		logger.Error(r.Context(), "failed to get admin post by slug", err, "slug", slug)
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if post == nil {
+		logger.Warn(r.Context(), "admin post not found", "slug", slug)
+		respondError(w, http.StatusNotFound, "post not found")
+		return
+	}
+	respondJSON(w, http.StatusOK, post)
+}
+
 // ListAll handles GET /admin/posts
 func (h *PostHandler) ListAll(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
