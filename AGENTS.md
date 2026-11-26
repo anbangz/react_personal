@@ -55,7 +55,10 @@ Personal website for Anbang Zhang with a Go backend API for blog content managem
 │   ├── go.sum
 │   ├── Makefile
 │   ├── cmd/api/main.go             # Lambda + local HTTP entry point
+│   ├── cmd/api/authconfig.go       # WorkOS sign-in config loading (optional; disabled when absent)
 │   └── internal/
+│       ├── auth/                   # WorkOS session core: sealed cookie, JWKS verifier, SessionManager, WorkOS adapter
+│       │   └── authtest/           # Test helpers: fake JWKS, token minting, fake refresher
 │       ├── model/post.go           # Post, Photo structs
 │       ├── repository/
 │       │   ├── post.go             # PostRepository interface + MongoDB impl
@@ -67,11 +70,12 @@ Personal website for Anbang Zhang with a Go backend API for blog content managem
 │       │   └── photo_test.go       # Photo service tests
 │       ├── handler/
 │       │   ├── router.go           # Chi router wiring
+│       │   ├── auth.go             # /auth/login, /auth/callback, /auth/me, /auth/logout (WorkOS AuthKit)
 │       │   ├── health.go           # GET /health
 │       │   ├── post.go             # Post endpoints
 │       │   └── photo.go            # Photo endpoints
 │       ├── middleware/
-│       │   ├── auth.go             # API key middleware
+│       │   ├── auth.go             # AdminAuth: X-API-Key or WorkOS session cookie (+ Origin check)
 │       │   └── cors.go             # CORS middleware
 └── infrastructure-terraform/       # All AWS infrastructure as Terraform HCL
     ├── main.tf                     # S3, CloudFront, Route53, ACM, remote state backend
@@ -120,7 +124,7 @@ cd backend && make test     # Run Go tests
 
 - **GitHub CLI (`gh`)** may not be on the default shell `$PATH`. Run `which gh` first; if not found, try `/opt/homebrew/bin/gh` (Apple Silicon macOS) or `/usr/local/bin/gh` (Intel macOS).
 
-> The frontend is a static site with no `.env` file. The backend requires environment variables (`MONGODB_URI`, `API_KEY`, `S3_BUCKET`, `PHOTOS_CDN_URL`) — set these locally for `make run`.
+> The frontend is a static site with no `.env` file. The backend requires environment variables (`MONGODB_URI`, `API_KEY`, `S3_BUCKET`, `PHOTOS_CDN_URL`) — set these locally for `make run`. Admin sign-in via WorkOS is optional and needs `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_REDIRECT_URI`, `SESSION_KEY`, `ADMIN_EMAILS` (plus `COOKIE_SECURE=false` on http://localhost); see `LOCAL_DEV.md` → "Admin Sign-In". Missing WorkOS config never stops startup: `/auth/*` returns 503 and `/admin/*` accepts only `X-API-Key`.
 >
 > Backend repository integration tests (`backend/internal/repository/post_test.go`) use the fixed MongoDB database `anbangz_blog_test` and a unique per-run collection named `posts_test_<timestamp>`. The Mongo user behind `MONGODB_URI` therefore needs access to `anbangz_blog_test`, but does not need permission to create brand-new databases.
 
@@ -186,8 +190,9 @@ cd backend && make test     # Run Go tests
 
 - No frontend browser automation/E2E suite in CI yet. Frontend unit/component tests exist and can be run locally with `cd frontend && npm test`.
 - No form submission handler (the contact section links to email only).
-- No admin UI for blog management (API-only via `X-API-Key` auth header).
+- No admin UI for blog management yet (in progress). The backend side exists: `GET /auth/login` → WorkOS AuthKit → `GET /auth/callback` sets a sealed HttpOnly `blog_session` cookie for verified emails in `ADMIN_EMAILS`; `GET /auth/me` and `POST /auth/logout` complete the flow. `/admin/*` accepts that cookie (cookie-authenticated POST/PUT/DELETE need `Origin == ALLOWED_ORIGIN`) or the `X-API-Key` header for curl/scripts.
 - No Storybook or component documentation.
+- WorkOS secrets (`{dev,prod}/blog-api/workos-api-key`, `{dev,prod}/blog-api/cookie-secret`) and the Terraform variables `workos_client_id_dev`, `workos_client_id_prod`, `admin_emails` are defined but empty until set by hand; until then each Lambda runs with sign-in disabled.
 - MongoDB Atlas and Secrets Manager values are not yet populated — the infrastructure is defined in Terraform but requires manual setup (see Post-Implementation Manual Steps in the plan).
 
 ---

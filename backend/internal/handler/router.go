@@ -17,6 +17,9 @@ type RouterConfig struct {
 	AllowedOrigin string
 	// Sessions enables WorkOS session-cookie auth on /admin; nil disables it.
 	Sessions *auth.SessionManager
+	// AuthHandler serves /auth/*; nil means sign-in is not configured and
+	// every /auth route answers 503.
+	AuthHandler *AuthHandler
 }
 
 // NewRouter builds the chi router with all routes and middleware.
@@ -38,6 +41,18 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 
 	// Public status endpoint
 	r.Get("/status", cfg.StatusHandler.ServeHTTP)
+
+	// Sign-in endpoints (WorkOS AuthKit)
+	r.Route("/auth", func(r chi.Router) {
+		if cfg.AuthHandler == nil {
+			r.HandleFunc("/*", authDisabled)
+			return
+		}
+		r.Get("/login", cfg.AuthHandler.Login)
+		r.Get("/callback", cfg.AuthHandler.Callback)
+		r.Get("/me", cfg.AuthHandler.Me)
+		r.Post("/logout", cfg.AuthHandler.Logout)
+	})
 
 	// Admin endpoints (API key or WorkOS session cookie required)
 	r.Route("/admin", func(r chi.Router) {
