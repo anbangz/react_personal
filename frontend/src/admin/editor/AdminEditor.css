@@ -1,0 +1,317 @@
+.admin-editor__back {
+  display: inline-block;
+  margin-bottom: 1rem;
+  color: var(--link-color);
+  text-decoration: none;
+}
+
+.admin-editor__back:hover,
+.admin-editor__back:focus-visible {
+  text-decoration: underline;
+}
+
+.admin-editor__heading {
+  margin: 0 0 1.25rem;
+}
+
+.admin-editor__form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.admin-editor__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.admin-editor__label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.admin-editor__input {
+  width: 100%;
+  padding: 0.5em 0.75em;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  /* 16px keeps iOS Safari from zooming in on focus. */
+  font-size: 1rem;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+.admin-editor__input:focus {
+  outline: 2px solid var(--link-color);
+  outline-offset: 1px;
+  border-color: var(--link-color);
+}
+
+[data-theme="dark"] .admin-editor__input {
+  background-color: var(--bg-surface);
+}
+
+textarea.admin-editor__input {
+  resize: vertical;
+}
+
+.admin-editor__content {
+  min-height: 22rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95rem;
+  flex: 1;
+}
+
+.admin-editor__hint,
+.admin-editor__muted {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.admin-editor__muted {
+  font-style: italic;
+}
+
+.admin-editor__error {
+  margin: 0;
+  color: var(--text-error);
+}
+
+.admin-editor__slug {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* Write / Preview: side by side on wide screens, toggled on narrow ones. */
+.admin-editor__view-toggle {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.admin-editor__view-toggle .button[aria-pressed="true"] {
+  border-color: var(--link-color);
+  color: var(--link-color);
+}
+
+.admin-editor__pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.admin-editor__preview {
+  min-height: 22rem;
+  padding: 1rem;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.admin-editor__preview-article {
+  max-width: none;
+}
+
+/* Inserted photos are up to 2048px wide; keep them inside the preview. */
+.admin-editor__preview img {
+  max-width: 100%;
+  height: auto;
+}
+
+@media screen and (max-width: 999px) {
+  .admin-editor__panes--write .admin-editor__pane--preview,
+  .admin-editor__panes--preview .admin-editor__pane--write {
+    display: none;
+  }
+}
+
+@media screen and (min-width: 1000px) {
+  .admin-editor__view-toggle {
+    display: none;
+  }
+
+  /* Break out of the 720px admin column so both panes have room. */
+  .admin-editor__panes {
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(1200px, calc(100vw - 4rem));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+
+  .admin-editor__content,
+  .admin-editor__preview {
+    min-height: 32rem;
+  }
+
+  .admin-editor__preview {
+    max-height: 80vh;
+    overflow-y: auto;
+  }
+
+  /* The wide panes overflow the column, so a sticky bar would cut across them. */
+  .admin-editor__form .admin-editor__actions {
+    position: static;
+  }
+}
+
+/* Photos */
+.admin-editor__photos {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.admin-editor__photos legend {
+  padding: 0;
+  margin-bottom: 0.35rem;
+}
+
+.admin-editor__photo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.admin-editor__photo {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.admin-editor__photo:first-child {
+  border-top: 1px solid var(--border-default);
+}
+
+.admin-editor__photo-thumb {
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex-shrink: 0;
+  background-color: var(--bg-surface);
+}
+
+.admin-editor__photo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-editor__photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* The real file input stays focusable but invisible; its label is the button. */
+.admin-editor__file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.admin-editor__file-input:focus-visible + .admin-editor__add-photos {
+  outline: 2px solid var(--link-color);
+  outline-offset: 2px;
+}
+
+.admin-editor__file-input:disabled + .admin-editor__add-photos {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.admin-editor__published {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-editor__published input {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+/* Save bar stays reachable while writing a long post. */
+.admin-editor__actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--bg-page);
+}
+
+.admin-editor__status {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.admin-editor__preview-link {
+  margin-left: auto;
+}
+
+.admin-editor__delete,
+.admin-editor__danger {
+  color: var(--text-error);
+}
+
+.admin-editor__confirm {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--text-error);
+  border-radius: 4px;
+}
+
+.admin-editor__confirm p {
+  margin: 0 0 0.75rem;
+}
+
+.admin-editor__confirm-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+@media screen and (max-width: 600px) {
+  .admin-editor__actions .button,
+  .admin-editor__photo-actions .button,
+  .admin-editor__confirm-actions .button,
+  .admin-editor__view-toggle .button {
+    font-size: 0.9rem;
+    padding: 0.4em 0.9em;
+  }
+
+  .admin-editor__photo-thumb {
+    width: 72px;
+    height: 54px;
+  }
+}
