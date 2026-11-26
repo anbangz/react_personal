@@ -1,0 +1,117 @@
+.admin-posts__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.admin-posts__heading {
+  margin: 0;
+}
+
+.admin-posts__loading,
+.admin-posts__empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.admin-posts__error {
+  color: var(--text-error);
+  margin-bottom: 1rem;
+}
+
+.admin-posts__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.admin-posts__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.admin-posts__item:first-child {
+  border-top: 1px solid var(--border-default);
+}
+
+.admin-posts__main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+
+.admin-posts__title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.admin-posts__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.admin-posts__status {
+  display: inline-block;
+  padding: 0.05em 0.5em;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.admin-posts__status--published {
+  color: var(--link-color);
+}
+
+.admin-posts__status--draft {
+  color: var(--text-muted);
+}
+
+.admin-posts__date {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.admin-posts__actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.admin-posts__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-default);
+}
+
+.admin-posts__page-info {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+/* Larger tap targets for authoring from a phone. */
+@media screen and (max-width: 600px) {
+  .admin-posts__actions .button,
+  .admin-posts__pagination .button {
+    font-size: 0.9rem;
+    padding: 0.4em 0.9em;
+  }
+}

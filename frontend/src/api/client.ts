@@ -13,7 +13,7 @@ function getApiBaseUrl(): string {
   return "http://localhost:8081";
 }
 
-const API_BASE = getApiBaseUrl();
+export const API_BASE = getApiBaseUrl();
 
 async function fetchJSON<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`);

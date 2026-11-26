@@ -17,6 +17,9 @@ module.exports = {
   output: {
     path: outputPath,
     filename: "bundle.js",
+    // Lazy chunks (e.g. the /admin area) get content-hashed names and load from the
+    // site root, so deep links like /admin/edit/foo still fetch /admin.<hash>.js.
+    chunkFilename: "[name].[contenthash].js",
     publicPath: "/"
   },
 
@@ -38,7 +41,15 @@ module.exports = {
   module: {
     rules: [
       // All files with a '.ts' or '.tsx' extension will be handled by 'awesome-typescript-loader'.
-      { test: /\.tsx?$/, loader: "ts-loader" },
+      {
+        test: /\.tsx?$/,
+        loader: "ts-loader",
+        options: {
+          // tsconfig.json targets CommonJS for ts-jest; webpack needs ES modules so
+          // dynamic import() becomes a split point instead of an inlined require().
+          compilerOptions: { module: "esnext", moduleResolution: "node" }
+        }
+      },
       {
         test: /\.css$/,
         use: ["style-loader", "css-loader"]
