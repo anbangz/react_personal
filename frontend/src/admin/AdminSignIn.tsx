@@ -1,7 +1,6 @@
 import * as React from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { loginUrl } from "../api/admin";
-import { navigateTo } from "./navigate";
+import { useAuth } from "../context/AuthContext";
 import "./AdminShell.css";
 
 const AUTH_ERRORS: Record<string, string> = {
@@ -19,12 +18,13 @@ export const AdminSignIn: React.FunctionComponent<AdminSignInProps> = ({
   sessionExpired = false,
 }) => {
   const { pathname } = useLocation();
+  const { signIn } = useAuth();
   const [searchParams] = useSearchParams();
   const errorCode = searchParams.get("error");
   const authError = errorCode ? AUTH_ERRORS[errorCode] ?? "Sign-in failed. Please try again." : null;
 
   const handleSignIn = () => {
-    navigateTo(loginUrl(pathname));
+    signIn(pathname);
   };
 
   return (

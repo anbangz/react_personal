@@ -7,8 +7,14 @@ import {
   faInstagram,
   faLinkedin
 } from "@fortawesome/free-brands-svg-icons";
-import { faMoon, faSun } from "@fortawesome/free-solid-svg-icons";
+import {
+  faCircleUser,
+  faMoon,
+  faRightFromBracket,
+  faSun
+} from "@fortawesome/free-solid-svg-icons";
 
+import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import { SecretBearRunModal } from "../../components/secret-bear-run/SecretBearRunModal";
 import BearImg from "../../static/images/bear.png";
@@ -18,12 +24,17 @@ import "./Navbar.css";
 // Must match theme-icon-swap animation duration in Navbar.css (0.4s)
 const SWAP_DELAY = 180;
 
+const SIGN_OUT_ERROR_MS = 5000;
+
 export const Navbar = () => {
   const [isMenuActive, setIsMenuActive] = React.useState(false);
   const [isAnimating, setIsAnimating] = React.useState(false);
   const { theme, toggleTheme } = useTheme();
   const swapTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const location = useLocation();
+  const { auth, signIn, signOut } = useAuth();
+  const [isSigningOut, setIsSigningOut] = React.useState(false);
+  const [signOutFailed, setSignOutFailed] = React.useState(false);
 
   const [isSecretBearRunOpen, setIsSecretBearRunOpen] = React.useState(false);
   const secretTriggerButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -48,6 +59,29 @@ export const Navbar = () => {
   const handleAnimationEnd = React.useCallback(() => {
     setIsAnimating(false);
   }, []);
+
+  // The failure note clears itself; the next click also clears it.
+  React.useEffect(() => {
+    if (!signOutFailed) return;
+    const timer = setTimeout(() => setSignOutFailed(false), SIGN_OUT_ERROR_MS);
+    return () => clearTimeout(timer);
+  }, [signOutFailed]);
+
+  const handleSignIn = React.useCallback(() => {
+    signIn(location.pathname);
+  }, [signIn, location.pathname]);
+
+  const handleSignOut = React.useCallback(async () => {
+    setIsSigningOut(true);
+    setSignOutFailed(false);
+    try {
+      await signOut();
+    } catch {
+      setSignOutFailed(true);
+    } finally {
+      setIsSigningOut(false);
+    }
+  }, [signOut]);
 
   return (
     <>
@@ -84,6 +118,14 @@ export const Navbar = () => {
             >
               Status
             </NavLink>
+            {auth.status === "signedIn" && (
+              <NavLink
+                className={({ isActive }) => `site-nav__item${isActive ? " active" : ""}`}
+                to="/admin"
+              >
+                Admin
+              </NavLink>
+            )}
           </div>
           <div className="site-nav__end">
             <button
@@ -136,6 +178,45 @@ export const Navbar = () => {
                 <FontAwesomeIcon icon={theme === "dark" ? faSun : faMoon} size="2x" />
               </span>
             </button>
+            {(auth.status === "loading" || auth.status === "unavailable") && (
+              // Holds the auth control's place so the icons never jump.
+              <span
+                className="site-nav__item auth-control auth-control--placeholder"
+                aria-hidden="true"
+              >
+                <FontAwesomeIcon icon={faCircleUser} size="2x" />
+              </span>
+            )}
+            {auth.status === "signedOut" && (
+              <button
+                type="button"
+                className="site-nav__item auth-control"
+                aria-label="Sign in"
+                title="Sign in"
+                onClick={handleSignIn}
+              >
+                <FontAwesomeIcon icon={faCircleUser} size="2x" />
+              </button>
+            )}
+            {auth.status === "signedIn" && (
+              <span className="auth-control__slot">
+                <button
+                  type="button"
+                  className="site-nav__item auth-control"
+                  aria-label="Sign out"
+                  title={`Signed in as ${auth.user.email}. Sign out`}
+                  onClick={handleSignOut}
+                  disabled={isSigningOut}
+                >
+                  <FontAwesomeIcon icon={faRightFromBracket} size="2x" />
+                </button>
+                {signOutFailed && (
+                  <span className="auth-control__error" role="alert">
+                    Sign out failed, try again
+                  </span>
+                )}
+              </span>
+            )}
           </div>
         </div>
       </nav>

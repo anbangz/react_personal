@@ -1,6 +1,7 @@
 import * as React from "react";
 import { render, RenderOptions } from "@testing-library/react";
 import { MemoryRouter, MemoryRouterProps } from "react-router-dom";
+import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 
 interface CustomRenderOptions extends Omit<RenderOptions, "wrapper"> {
@@ -16,7 +17,9 @@ function AllTheProviders({
 }) {
   return (
     <ThemeProvider>
-      <MemoryRouter {...routerProps}>{children}</MemoryRouter>
+      <MemoryRouter {...routerProps}>
+        <AuthProvider>{children}</AuthProvider>
+      </MemoryRouter>
     </ThemeProvider>
   );
 }

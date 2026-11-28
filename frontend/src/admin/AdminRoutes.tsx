@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { AdminUser, getMe, subscribeUnauthorized } from "../api/admin";
+import { useAuth } from "../context/AuthContext";
 import { AdminLayout } from "./AdminLayout";
 import { AdminSignIn } from "./AdminSignIn";
 import { apexRedirectUrl } from "./canonicalHost";
@@ -10,59 +10,15 @@ import { AdminEditor } from "./editor/AdminEditor";
 import { AdminPreview } from "./preview/AdminPreview";
 import "./AdminShell.css";
 
-type AuthState =
-  | { status: "loading" }
-  // The session check failed (e.g. 503 or offline): unknown, not signed out.
-  | { status: "unavailable"; message: string }
-  | { status: "signedOut"; expired?: boolean }
-  | { status: "signedIn"; user: AdminUser };
-
 export const AdminRoutes = (): React.ReactElement => {
   // Computed once: on www every admin call would fail CORS, so go to the apex
   // before making any.
   const [apexUrl] = React.useState(() => apexRedirectUrl(window.location));
-  const [auth, setAuth] = React.useState<AuthState>({ status: "loading" });
-  const [checkToken, setCheckToken] = React.useState(0);
+  const { auth, recheck } = useAuth();
 
   React.useEffect(() => {
     if (apexUrl) replaceTo(apexUrl);
   }, [apexUrl]);
-
-  React.useEffect(() => {
-    if (apexUrl) return;
-    let cancelled = false;
-    setAuth({ status: "loading" });
-
-    getMe()
-      .then((user) => {
-        if (cancelled) return;
-        setAuth(user ? { status: "signedIn", user } : { status: "signedOut" });
-      })
-      .catch((err: Error) => {
-        if (!cancelled) {
-          setAuth({ status: "unavailable", message: err.message });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [apexUrl, checkToken]);
-
-  // Any 401 from an admin call (expired or revoked session) returns to sign-in.
-  // The editor keeps unsaved changes in sessionStorage across the round trip.
-  React.useEffect(
-    () => subscribeUnauthorized(() => setAuth({ status: "signedOut", expired: true })),
-    []
-  );
-
-  const handleSignedOut = React.useCallback(() => {
-    setAuth({ status: "signedOut" });
-  }, []);
-
-  const handleRetry = React.useCallback(() => {
-    setCheckToken((token) => token + 1);
-  }, []);
 
   if (apexUrl || auth.status === "loading") {
     return (
@@ -83,7 +39,7 @@ export const AdminRoutes = (): React.ReactElement => {
             <hr />
             <div className="admin-shell__error" role="alert">
               <p>Couldn&apos;t check your session: {auth.message}</p>
-              <button className="button is-small" type="button" onClick={handleRetry}>
+              <button className="button is-small" type="button" onClick={recheck}>
                 Retry
               </button>
             </div>
@@ -98,7 +54,7 @@ export const AdminRoutes = (): React.ReactElement => {
   }
 
   return (
-    <AdminLayout user={auth.user} onSignedOut={handleSignedOut}>
+    <AdminLayout user={auth.user}>
       <Routes>
         <Route index element={<PostList />} />
         <Route path="new" element={<AdminEditor />} />

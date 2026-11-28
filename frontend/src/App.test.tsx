@@ -1,5 +1,5 @@
 import * as React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "./mocks/server";
 import { renderWithProviders } from "./test-utils";
@@ -54,8 +54,10 @@ describe("App routing", () => {
       routerProps: { initialEntries: ["/admin"] },
     });
 
+    // The navbar has its own Sign in, so look inside the page body.
+    const body = within(document.querySelector(".app-layout__body") as HTMLElement);
     expect(
-      await screen.findByRole("button", { name: /sign in/i })
+      await body.findByRole("button", { name: /sign in/i })
     ).toBeInTheDocument();
   });
 
