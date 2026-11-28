@@ -1,51 +1,36 @@
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AdminUser, logout } from "../api/admin";
-import { navigateTo } from "./navigate";
+import { AdminUser } from "../api/admin";
+import { useAuth } from "../context/AuthContext";
 import "./AdminShell.css";
-
-/** Only leave the SPA for a real web URL (never e.g. a `javascript:` URL). */
-function isHttpUrl(url: string): boolean {
-  try {
-    const { protocol } = new URL(url);
-    return protocol === "https:" || protocol === "http:";
-  } catch {
-    return false;
-  }
-}
 
 export interface AdminLayoutProps {
   user: AdminUser;
-  onSignedOut: () => void;
   children?: React.ReactNode;
 }
 
 export const AdminLayout: React.FunctionComponent<AdminLayoutProps> = ({
   user,
-  onSignedOut,
   children,
 }) => {
   const navigate = useNavigate();
+  const { signOut } = useAuth();
   const [signingOut, setSigningOut] = React.useState(false);
   const [signOutError, setSignOutError] = React.useState<string | null>(null);
 
   const handleSignOut = async () => {
     setSigningOut(true);
     setSignOutError(null);
-    let logoutUrl: string;
     try {
-      logoutUrl = await logout();
+      await signOut();
     } catch (err) {
       setSignOutError((err as Error).message);
       setSigningOut(false);
       return;
     }
-    if (isHttpUrl(logoutUrl)) {
-      navigateTo(logoutUrl);
-    } else {
-      navigate("/");
-    }
-    onSignedOut();
+    // Leave the admin. If signOut started loading a WorkOS logout URL, that
+    // full-page navigation wins and this SPA navigation is moot.
+    navigate("/");
   };
 
   const name = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email;

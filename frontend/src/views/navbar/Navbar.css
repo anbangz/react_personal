@@ -6,7 +6,8 @@
 }
 
 .theme-toggle,
-.bear-game-trigger {
+.bear-game-trigger,
+.auth-control {
   background: none;
   border: none;
   cursor: pointer;
@@ -17,8 +18,52 @@
 /* Full-width only in mobile hamburger menu */
 @media screen and (max-width: 1023px) {
   .theme-toggle,
-  .bear-game-trigger {
+  .bear-game-trigger,
+  .auth-control {
     width: 100%;
+  }
+}
+
+.auth-control:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.auth-control--placeholder {
+  visibility: hidden;
+  cursor: default;
+}
+
+.auth-control__slot {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+/* A popover under the button, so the message never moves the other icons */
+.auth-control__error {
+  position: absolute;
+  top: 100%;
+  right: 0.25rem;
+  z-index: 31;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background-color: var(--bg-surface);
+  box-shadow: 0 2px 8px rgba(10, 10, 10, 0.15);
+  color: var(--text-error);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+@media screen and (max-width: 1023px) {
+  .auth-control__slot {
+    width: 100%;
+  }
+
+  .auth-control__error {
+    right: 50%;
+    transform: translateX(50%);
   }
 }
 
