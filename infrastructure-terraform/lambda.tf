@@ -12,8 +12,8 @@ variable "workos_client_id_dev" {
 
 variable "workos_client_id_prod" {
   type        = string
-  description = "WorkOS client ID (client_...) used by the prod blog API"
-  default     = ""
+  description = "WorkOS client ID (client_...) used by the prod blog API (WorkOS \"Production\" environment)"
+  default     = "client_01M8CTKBCAJ3M7NTWW5B5M9ZB3"
 }
 
 
