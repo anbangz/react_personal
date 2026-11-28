@@ -6,8 +6,8 @@
 
 variable "workos_client_id_dev" {
   type        = string
-  description = "WorkOS client ID (client_...) used by the dev blog API"
-  default     = ""
+  description = "WorkOS client ID (client_...) used by the dev blog API (WorkOS \"react_web Staging\" environment)"
+  default     = "client_01M8G2G4ZRDXCY68V7YHCFN8AQ"
 }
 
 variable "workos_client_id_prod" {
