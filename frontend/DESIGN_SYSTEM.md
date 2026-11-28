@@ -105,7 +105,7 @@ When overriding components for dark mode, use this pattern:
 }
 ```
 
-For `.button` elements, see `base.css` for the full override pattern.
+For `.button` elements, see `base.css` for the full override pattern. Add `.is-primary` (`.button.is-primary`) for the one main action on a screen, such as Sign in or Save; it fills with `--link-color` in both themes.
 
 ---
 

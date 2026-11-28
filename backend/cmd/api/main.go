@@ -87,6 +87,14 @@ func main() {
 		time.Now,
 	)
 
+	// WorkOS sign-in (optional: missing config disables cookie auth only)
+	authCfg, err := loadAuth(ctx, smClient, authOptions{AllowedOrigin: allowedOrigin})
+	if err != nil {
+		slog.Warn("WorkOS sign-in disabled; admin accepts X-API-Key only", "reason", err.Error())
+	} else {
+		slog.Info("WorkOS sign-in enabled")
+	}
+
 	// Build router
 	router := handler.NewRouter(handler.RouterConfig{
 		MongoClient:   mongoClient,
@@ -95,6 +103,8 @@ func main() {
 		StatusHandler: handler.NewStatusHandler(statusSvc),
 		APIKey:        apiKey,
 		AllowedOrigin: allowedOrigin,
+		Sessions:      authCfg.Sessions,
+		AuthHandler:   authCfg.Handler,
 	})
 
 	if *local {
@@ -127,7 +137,7 @@ func getEnv(key, fallback string) string {
 
 func resolveEnvOrSecret(
 	ctx context.Context,
-	smClient *secretsmanager.Client,
+	smClient secretGetter,
 	envKey string,
 	secretArnEnvKey string,
 ) (string, error) {

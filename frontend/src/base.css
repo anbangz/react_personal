@@ -77,6 +77,20 @@ body {
   padding: 0.25em 0.5em;
 }
 
+/* Primary button — the one main action on a screen */
+.button.is-primary {
+  background-color: var(--link-color);
+  border-color: var(--link-color);
+  color: var(--bg-page);
+  font-weight: 600;
+}
+
+.button.is-primary:hover:not([disabled]),
+.button.is-primary:focus-visible {
+  color: var(--bg-page);
+  filter: brightness(1.1);
+}
+
 /* Dark mode button overrides */
 [data-theme="dark"] .button {
   background-color: var(--bg-surface);
@@ -96,4 +110,12 @@ body {
 
 [data-theme="dark"] .button[disabled] {
   opacity: 0.35;
+}
+
+[data-theme="dark"] .button.is-primary,
+[data-theme="dark"] .button.is-primary:hover:not([disabled]),
+[data-theme="dark"] .button.is-primary:focus-visible {
+  background-color: var(--link-color);
+  border-color: var(--link-color);
+  color: var(--bg-page);
 }

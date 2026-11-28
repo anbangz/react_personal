@@ -55,7 +55,10 @@ Personal website for Anbang Zhang with a Go backend API for blog content managem
 │   ├── go.sum
 │   ├── Makefile
 │   ├── cmd/api/main.go             # Lambda + local HTTP entry point
+│   ├── cmd/api/authconfig.go       # WorkOS sign-in config loading (optional; disabled when absent)
 │   └── internal/
+│       ├── auth/                   # WorkOS session core: sealed cookie, JWKS verifier, SessionManager, WorkOS adapter
+│       │   └── authtest/           # Test helpers: fake JWKS, token minting, fake refresher
 │       ├── model/post.go           # Post, Photo structs
 │       ├── repository/
 │       │   ├── post.go             # PostRepository interface + MongoDB impl
@@ -67,11 +70,12 @@ Personal website for Anbang Zhang with a Go backend API for blog content managem
 │       │   └── photo_test.go       # Photo service tests
 │       ├── handler/
 │       │   ├── router.go           # Chi router wiring
+│       │   ├── auth.go             # /auth/login, /auth/callback, /auth/me, /auth/logout (WorkOS AuthKit)
 │       │   ├── health.go           # GET /health
 │       │   ├── post.go             # Post endpoints
 │       │   └── photo.go            # Photo endpoints
 │       ├── middleware/
-│       │   ├── auth.go             # API key middleware
+│       │   ├── auth.go             # AdminAuth: X-API-Key or WorkOS session cookie (+ Origin check)
 │       │   └── cors.go             # CORS middleware
 └── infrastructure-terraform/       # All AWS infrastructure as Terraform HCL
     ├── main.tf                     # S3, CloudFront, Route53, ACM, remote state backend
@@ -120,7 +124,7 @@ cd backend && make test     # Run Go tests
 
 - **GitHub CLI (`gh`)** may not be on the default shell `$PATH`. Run `which gh` first; if not found, try `/opt/homebrew/bin/gh` (Apple Silicon macOS) or `/usr/local/bin/gh` (Intel macOS).
 
-> The frontend is a static site with no `.env` file. The backend requires environment variables (`MONGODB_URI`, `API_KEY`, `S3_BUCKET`, `PHOTOS_CDN_URL`) — set these locally for `make run`.
+> The frontend is a static site with no `.env` file. The backend requires environment variables (`MONGODB_URI`, `API_KEY`, `S3_BUCKET`, `PHOTOS_CDN_URL`) — set these locally for `make run`. Admin sign-in via WorkOS is optional and needs `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_REDIRECT_URI`, `SESSION_KEY`, `ADMIN_EMAILS` (plus `COOKIE_SECURE=false` on http://localhost); see `LOCAL_DEV.md` → "Admin Sign-In". Missing WorkOS config never stops startup: `/auth/*` returns 503 and `/admin/*` accepts only `X-API-Key`.
 >
 > Backend repository integration tests (`backend/internal/repository/post_test.go`) use the fixed MongoDB database `anbangz_blog_test` and a unique per-run collection named `posts_test_<timestamp>`. The Mongo user behind `MONGODB_URI` therefore needs access to `anbangz_blog_test`, but does not need permission to create brand-new databases.
 
@@ -137,6 +141,11 @@ cd backend && make test     # Run Go tests
 - FontAwesome icons are available via `@fortawesome/react-fontawesome`.
 - See `frontend/DESIGN_SYSTEM.md` for the full frontend design system, color tokens, component patterns, and theming conventions.
 - Indentation: 2 spaces (set in `.vscode/settings.json`).
+
+### Backend (Go)
+- The backend builds with **Go 1.24** in CodeBuild (`infrastructure-terraform/buildspec-backend-build.yml`), and PR checks read the version from `backend/go.mod`. `go get <module>@latest` can silently raise the `go` directive in `go.mod` (for example `keyfunc/v3` after v3.8.0 requires Go 1.25). Pin versions explicitly and confirm with `GOTOOLCHAIN=go1.24.0 go test ./...` before committing dependency changes.
+- `golang-jwt/jwt/v5` joins claim-validation errors, so a token with a wrong issuer *and* an expired `exp` still matches `errors.Is(err, jwt.ErrTokenExpired)`. Validate `iss`/`client_id` yourself before treating an error as "expired, refresh it" (see `backend/internal/auth/verifier.go`).
+- API Gateway (HTTP API) → Lambda rejects request bodies of about 5 MB or more with `413` before the handler runs. Anything that uploads files through the API must stay under that, or upload straight to S3 with a presigned URL.
 
 ### Component Structure
 - Views (page sections) live in `frontend/src/views/<section-name>/`.
@@ -186,8 +195,10 @@ cd backend && make test     # Run Go tests
 
 - No frontend browser automation/E2E suite in CI yet. Frontend unit/component tests exist and can be run locally with `cd frontend && npm test`.
 - No form submission handler (the contact section links to email only).
-- No admin UI for blog management (API-only via `X-API-Key` auth header).
+- No full-resolution blog photos. The admin editor resizes every upload in the browser to a 2048px long edge as JPEG (`frontend/src/admin/resizeImage.ts`) because API Gateway → Lambda rejects bodies of about 5 MB or more with 413, and originals are never stored. The planned fix is presigned S3 PUT uploads (a new admin endpoint plus bucket CORS in `s3-photos.tf`) with display-size derivatives.
+- No navigation link to the blog admin, by design. It lives at the unlinked `/admin` route (lazy `admin` chunk under `frontend/src/admin/`): post list, editor with live preview and photo upload, and draft preview at `/admin/preview/:slug`. Auth: `GET /auth/login` → WorkOS AuthKit → `GET /auth/callback` sets a sealed HttpOnly, SameSite=Lax `__Host-blog_session` cookie (`blog_session` when `COOKIE_SECURE=false`) for verified emails in `ADMIN_EMAILS`; `GET /auth/me` and `POST /auth/logout` complete the flow. `/admin/*` accepts that cookie (cookie-authenticated POST/PUT/DELETE need `Origin == ALLOWED_ORIGIN`) or the `X-API-Key` header for curl/scripts.
 - No Storybook or component documentation.
+- WorkOS secrets (`{dev,prod}/blog-api/workos-api-key`, `{dev,prod}/blog-api/cookie-secret`, `{dev,prod}/blog-api/admin-emails`) are defined in Terraform but their values are set by hand (the admin allowlist is a secret because the repo is public). `workos_client_id_dev` points at the WorkOS "react_web Staging" environment, which also serves local dev; `workos_client_id_prod` points at the WorkOS "Production" environment. A Lambda with an empty client ID or unset secrets runs with sign-in disabled.
 - MongoDB Atlas and Secrets Manager values are not yet populated — the infrastructure is defined in Terraform but requires manual setup (see Post-Implementation Manual Steps in the plan).
 
 ---
@@ -227,6 +238,9 @@ cd backend && make test     # Run Go tests
   - Do not read from or write to files in the main working directory (`frontend/`, `backend/`, `AGENTS.md`, etc.) once a worktree is in use for the current task.
   - Non-project configuration (e.g., `~/.config/opencode/opencode.json`) can be edited from the main directory, but explicitly confirm the context switch.
   - Use absolute paths in tool calls when operating on worktree files, or run bash commands with `workdir="/Users/anbang/react_personal/.worktrees/<branch-name>"`.
+  - A new worktree has no `frontend/node_modules`. Run `npm ci` in its `frontend/` before testing; running Jest against another checkout's stale modules fails with errors like `Preset ts-jest not found`.
+
+- `docs/*` is gitignored. Plans, specs, and notes written under `docs/` stay local and never get committed. Put anything that must ship in a tracked file such as `AGENTS.md`, `LOCAL_DEV.md`, or `frontend/DESIGN_SYSTEM.md`.
 
 - When working on a long-lived branch, periodically rebase onto `origin/master` to stay up to date and reduce merge conflicts.
 
