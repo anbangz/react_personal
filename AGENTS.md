@@ -142,6 +142,11 @@ cd backend && make test     # Run Go tests
 - See `frontend/DESIGN_SYSTEM.md` for the full frontend design system, color tokens, component patterns, and theming conventions.
 - Indentation: 2 spaces (set in `.vscode/settings.json`).
 
+### Backend (Go)
+- The backend builds with **Go 1.24** in CodeBuild (`infrastructure-terraform/buildspec-backend-build.yml`), and PR checks read the version from `backend/go.mod`. `go get <module>@latest` can silently raise the `go` directive in `go.mod` (for example `keyfunc/v3` after v3.8.0 requires Go 1.25). Pin versions explicitly and confirm with `GOTOOLCHAIN=go1.24.0 go test ./...` before committing dependency changes.
+- `golang-jwt/jwt/v5` joins claim-validation errors, so a token with a wrong issuer *and* an expired `exp` still matches `errors.Is(err, jwt.ErrTokenExpired)`. Validate `iss`/`client_id` yourself before treating an error as "expired, refresh it" (see `backend/internal/auth/verifier.go`).
+- API Gateway (HTTP API) → Lambda rejects request bodies of about 5 MB or more with `413` before the handler runs. Anything that uploads files through the API must stay under that, or upload straight to S3 with a presigned URL.
+
 ### Component Structure
 - Views (page sections) live in `frontend/src/views/<section-name>/`.
 - Reusable UI components live in `frontend/src/components/`.
@@ -233,6 +238,9 @@ cd backend && make test     # Run Go tests
   - Do not read from or write to files in the main working directory (`frontend/`, `backend/`, `AGENTS.md`, etc.) once a worktree is in use for the current task.
   - Non-project configuration (e.g., `~/.config/opencode/opencode.json`) can be edited from the main directory, but explicitly confirm the context switch.
   - Use absolute paths in tool calls when operating on worktree files, or run bash commands with `workdir="/Users/anbang/react_personal/.worktrees/<branch-name>"`.
+  - A new worktree has no `frontend/node_modules`. Run `npm ci` in its `frontend/` before testing; running Jest against another checkout's stale modules fails with errors like `Preset ts-jest not found`.
+
+- `docs/*` is gitignored. Plans, specs, and notes written under `docs/` stay local and never get committed. Put anything that must ship in a tracked file such as `AGENTS.md`, `LOCAL_DEV.md`, or `frontend/DESIGN_SYSTEM.md`.
 
 - When working on a long-lived branch, periodically rebase onto `origin/master` to stay up to date and reduce merge conflicts.
 
